@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Security: this page may load code only from itself and may talk to ONE
+     address: Google's Gemini service. Nothing else can be contacted. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src wss://generativelanguage.googleapis.com; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#03101a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Jarvis</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>JARVIS</div>
+  <button id="menuBtn" class="icon" aria-label="Settings">&#9881;</button>
+</header>
+
+<!-- First run: the user's own key, kept on this phone only -->
+<section id="setup" class="card hidden">
+  <h2>Welcome</h2>
+  <p>Jarvis runs on Google's free Gemini AI, with <b>your own key</b>.</p>
+  <ol>
+    <li>Open <b>aistudio.google.com/apikey</b> and sign in with Google.</li>
+    <li>Tap <b>Create API key</b> and copy it.</li>
+    <li>Paste it here.</li>
+  </ol>
+  <input id="keyInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your Gemini API key">
+  <button id="saveKey" class="primary">Save &amp; start</button>
+  <p class="small">Your key is stored only on this phone and is sent only to Google. This app has no server and no tracking.</p>
+</section>
+
+<main id="mainView" class="hidden">
+  <div id="state" class="state">TAP TO TALK</div>
+  <button id="core" class="core" aria-label="Talk to Jarvis">
+    <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
+    <span class="heart"></span>
+  </button>
+  <div id="log" class="log" aria-live="polite"></div>
+  <form id="textForm" class="textrow">
+    <input id="textIn" type="text" autocomplete="off" placeholder="Or type a message…">
+    <button class="send" aria-label="Send">&#10148;</button>
+  </form>
+</main>
+
+<section id="menu" class="card hidden">
+  <h2>Settings</h2>
+  <label class="row">Voice
+    <select id="voiceSel">
+      <option>Charon</option><option>Puck</option><option>Kore</option>
+      <option>Fenrir</option><option>Aoede</option><option>Orus</option>
+    </select>
+  </label>
+  <button id="clearChat">Clear conversation</button>
+  <button id="forgetKey" class="danger">Remove my API key from this phone</button>
+  <p class="small">Install: open the browser menu and choose <b>Add to Home screen</b>.</p>
+  <p class="small">Based on MARK LVIII by FatihMakes (CC BY-NC 4.0). Not for sale.</p>
+  <button id="closeMenu" class="primary">Done</button>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

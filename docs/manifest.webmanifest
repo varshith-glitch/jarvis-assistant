@@ -1,0 +1,15 @@
+{
+  "name": "Jarvis",
+  "short_name": "Jarvis",
+  "description": "Voice assistant on Gemini - talk, ask, search.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#03101a",
+  "theme_color": "#03101a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

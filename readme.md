@@ -18,6 +18,21 @@
 no API key, no memories, no logs. Everything personal is created
 on *your* PC and is never uploaded.
 
+## 📱 On your phone (Android & iPhone)
+
+Open **<https://varshith-glitch.github.io/jarvis-assistant/>** in Chrome (Android) or
+Safari (iPhone), paste your Gemini key, then **Add to Home screen**.
+
+* Tap the glowing arc and talk; Jarvis answers out loud. Or type.
+* Searches Google for current answers (news, weather, scores).
+* **Safe by design:** no APK, no app store install — it runs inside the browser's
+  sandbox. It can only talk to Google's Gemini service (a security policy blocks every
+  other address), has no server, no tracking, and your key stays on your phone.
+* Limits, honestly: phones don't let web apps listen in the background, so there is no
+  "Hey Jarvis" while it's closed, and it cannot open or control other apps on the phone.
+
+The phone app's code is the [`docs/`](docs) folder.
+
 ## ✨ What this edition changes
 
 | | |
