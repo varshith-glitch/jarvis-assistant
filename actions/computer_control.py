@@ -357,16 +357,52 @@ def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
     return f"Dragged ({x1},{y1}) → ({x2},{y2})"
 
 
-def _clipboard_get(text: str = "") -> str:
-    """COPY. With `text`: put exactly that on the clipboard (a link, a number
-    Jarvis can see on screen). Without: copy what is selected in the app in
-    front (Ctrl+C) and report what the clipboard now holds.
+def _screen_read(description: str) -> str:
+    """The exact text of what `description` names on screen (a link, a
+    message, a code), read by the vision model. '' when it cannot be read."""
+    try:
+        from google.genai import types as gtypes
+        from core import gemini
+        _require_pyautogui()
+        img = pyautogui.screenshot()
+        img.thumbnail((1600, 1600))
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=85)
+        prompt = (f"On this screenshot, find: {description}. Reply with ONLY its exact "
+                  "text, character for character (a full link if it is a link), with no "
+                  "quotes and nothing else. If it is not visible, reply: NOT_FOUND")
+        r = gemini.call([gtypes.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg"),
+                         prompt], tier=gemini.SMART, timeout_ms=30_000)
+        txt = ((r.text if r else "") or "").strip().strip('"').strip()
+        return "" if not txt or "NOT_FOUND" in txt.upper() else txt
+    except Exception as e:
+        print(f"[ComputerControl] screen_read failed: {e}")
+        return ""
 
-    This used to only READ the clipboard - so "copy the link from the chat"
-    copied nothing, and every paste that followed pasted old contents."""
+
+def _clipboard_get(text: str = "", description: str = "") -> str:
+    """COPY.
+    - `text`: put exactly that on the clipboard.
+    - `description` ("the last link in the chat"): read that thing's text -
+      from the app's control list when it is there, otherwise from the
+      screen - and put it on the clipboard.
+    - neither: copy what is selected (Ctrl+C).
+    Never reports an empty copy as done, and never leaves the user's
+    clipboard emptied: measured, "copy the last link" pressed Ctrl+C with
+    nothing selected, wiped what the user had copied, and said "done"."""
     from core import outcome
     if not _require_pyperclip():
         return outcome.failed("copy", "the clipboard is not available (pip install pyperclip)")
+    if not text and description:
+        _focus_target()
+        el = _fast_element(description)
+        if el is not None:
+            text = (el.value or "").strip() or (el.name or "").strip()
+        if not text:
+            text = _screen_read(description)
+        if not text:
+            return outcome.failed("copy", f"could not read '{description}' on screen - "
+                                  "call screen_process to look, then copy with 'text'")
     if text:
         pyperclip.copy(text)
         time.sleep(0.1)
@@ -380,10 +416,10 @@ def _clipboard_get(text: str = "") -> str:
     _keys("ctrl+c")
     time.sleep(0.3)
     got = pyperclip.paste()
-    if got == marker:
-        pyperclip.copy(before)
-        return outcome.failed("copy", "nothing was selected to copy - give the exact "
-                              "text to copy in 'text' instead")
+    if got == marker or not (got or "").strip():
+        pyperclip.copy(before)                     # give the user's clipboard back
+        return outcome.failed("copy", "nothing was selected to copy - say WHAT to copy "
+                              "('description', e.g. 'the last link in the chat') or give 'text'")
     shown = got if len(got) <= 80 else got[:80] + "..."
     return outcome.done("copy", copied=shown, verified=True)
 
@@ -395,6 +431,9 @@ def _clipboard_paste(text: str = "", description: str = "") -> str:
     if text and _require_pyperclip():
         pyperclip.copy(text)
         time.sleep(0.1)
+    if _require_pyperclip() and not (pyperclip.paste() or "").strip():
+        return outcome.failed("paste", "the clipboard is empty - nothing to paste. "
+                              "Copy something first (copy with 'description' or 'text')")
     if description:
         ok, _how = _locate_and_click(description)
         if not ok:
@@ -697,7 +736,35 @@ def _fast_candidates(description: str) -> list[str]:
     return uniq
 
 
+def _sounds_like(want: str, name: str) -> bool:
+    """Close spelling of the START of a control's name: 'bhalu' ~ 'balu',
+    'charan teja' ~ 'charanteja'. Compared without spaces and h's, which
+    speech-to-text adds and drops freely."""
+    import difflib
+    norm = lambda s: re.sub(r"[\sh]", "", s)
+    w, n = norm(want), norm(name)
+    if len(w) < 3 or not n or w[0] != n[0]:      # "aura" is not "laura"
+        return False
+    head = n[:len(w) + 1]
+    return difflib.SequenceMatcher(None, w, head).ratio() >= 0.8
+
+
+_BROWSERS = ("chrome", "msedge", "brave", "opera", "firefox", "vivaldi")
+
+
 def _fast_element(description: str):
+    """See _fast_element_once. A browser builds its page's control list only
+    after the first time something asks for it, so in a browser a miss is
+    tried once more, half a second later (measured: the first chat click in
+    WhatsApp Web fell back to the 6-8 s vision path, the next one took 0.9 s)."""
+    el = _fast_element_once(description)
+    if el is None and any(b in _front_app_name().lower() for b in _BROWSERS):
+        time.sleep(0.5)
+        el = _fast_element_once(description)
+    return el
+
+
+def _fast_element_once(description: str):
     """The control the description names, read from the app's accessibility
     tree - no screenshot, no model, a fraction of a second. None when there
     is no confident match (then the vision model is asked instead).
@@ -719,7 +786,12 @@ def _fast_element(description: str):
             if len(want) < 2:
                 continue
             best, best_rank = None, 9
-            for el in view.find(key, limit=10):
+            found = view.find(key, limit=10)
+            if not found:
+                # No spelling match at all: consider every named control, for
+                # the sounds-like rule below.
+                found = [e for e in view.elements if (e.name or "").strip()][:400]
+            for el in found:
                 raw = (el.name or "").strip()
                 name = screenview.fold(raw)
                 if not name or not el.enabled:
@@ -738,6 +810,11 @@ def _fast_element(description: str):
                     rank = 1
                 elif want in name and len(want) / max(1, len(name)) >= 0.6:
                     rank = 2
+                elif len(want) >= 4 and _sounds_like(want, name):
+                    # Speech recognition spells names its own way ("Bhalu"
+                    # for a chat called "Balu"); measured, that sent every
+                    # click to the 6-8 s vision path.
+                    rank = 3
                 else:
                     continue
                 if not el.interactable:
@@ -959,7 +1036,8 @@ def computer_control(
             )
 
         if action == "copy":
-            return _clipboard_get(params.get("text", "") or "")
+            return _clipboard_get(params.get("text", "") or "",
+                                  params.get("description", "") or "")
 
         if action == "paste":
             return _clipboard_paste(params.get("text", "") or "",
@@ -1067,10 +1145,12 @@ TOOL = {
         "press 'enter'. WhatsApp message = open_app WhatsApp, screen_click the "
         "chat (e.g. 'the chat named Classmates'), type the message with "
         "description 'the message box', press 'enter'. "
-        "COPY/PASTE: to copy something you can SEE on screen (a link, a code, "
-        "a number) use action='copy' with 'text' = that exact text - it goes "
-        "on the clipboard. action='copy' with no text copies the user's "
-        "current selection. action='paste' with 'description' (e.g. 'the "
+        "COPY/PASTE: to copy something on screen use action='copy' with "
+        "'description' (e.g. 'the last link in the chat', 'the OTP code') - "
+        "Jarvis reads its exact text and puts it on the clipboard; or 'text' "
+        "when you already know the exact text. action='copy' with neither "
+        "copies the user's current selection. When the user says THEY copied "
+        "something, do NOT copy again - just paste. action='paste' with 'description' (e.g. 'the "
         "message box') clicks that box and pastes; add 'text' to paste that "
         "text directly. After clicking into an app, typing, pasting and keys "
         "keep going to THAT window. If a click says not "

@@ -358,8 +358,18 @@ def _chain_pids() -> set[int]:
         return pids
     try:
         me = psutil.Process(os.getpid())
+        own = _own_stem()
         for child in me.children(recursive=True):
-            pids.add(child.pid)
+            # Only our OWN helpers (the same interpreter). An application the
+            # assistant opened FOR the user - Chrome, WhatsApp, Notepad - is
+            # the user's: counting it as ours made it, and through the sibling
+            # rule every process of that program, impossible to close
+            # (measured: "close Chrome" refused, "belongs to the assistant").
+            try:
+                if own and fold(os.path.splitext(child.name())[0]) == own:
+                    pids.add(child.pid)
+            except Exception:
+                continue
         parent, seen = me.parent(), set()
         while parent is not None and parent.pid not in seen and parent.pid > 1:
             seen.add(parent.pid)
