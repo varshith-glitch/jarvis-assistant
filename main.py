@@ -59,6 +59,16 @@ for _stream in ("stdout", "stderr"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+
+# HTTPS through urllib trusts only the OS store, which on many PCs (antivirus
+# TLS inspection, missing intermediates) fails with CERTIFICATE_VERIFY_FAILED -
+# measured: every weather request failed that way. core/tls adds certifi's
+# roots; it existed but was never installed. Checks stay fully on.
+try:
+    from core import tls as _tls
+    _tls.install()
+except Exception as _e:
+    print(f"[tls] not installed: {_e}")
 import re
 import threading
 import time
@@ -851,12 +861,14 @@ class JarvisLive:
         return True
 
     def _on_window_hidden(self) -> None:
-        if self._wake_enabled:
-            try:
-                self.interrupt()
-            except Exception:
-                pass
-            self.sleep(reason="window closed")
+        """The window was closed: it is only hidden. Jarvis finishes what he is
+        doing and falls asleep by himself after the usual silence.
+
+        Sleeping at once (as this used to) cut the live session off in the
+        middle of a turn - measured: every '1008 The operation was aborted'
+        in the log came right after 'Close -> hidden', and the command the
+        user had just given was lost with it."""
+        print("[UI] Window hidden - still working; auto-sleep after silence")
 
     def _on_wake_detected(self) -> None:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
@@ -1818,12 +1830,10 @@ class JarvisLive:
             elif name == "hide_jarvis":
                 try:
                     self.ui.hide_window()
-                    # Sleep once the goodbye has been said, so the next
-                    # "Hey Jarvis" wakes it and shows the window again.
-                    async def _sleep_after_goodbye():
-                        await asyncio.sleep(4.0)
-                        self.sleep(reason="hidden on request")
-                    self._keep_task(asyncio.create_task(_sleep_after_goodbye()))
+                    # Not put to sleep here: that aborted the live session
+                    # mid-turn. "Hey Jarvis" still brings the window back
+                    # (the detector listens while awake), and the usual
+                    # silence timer puts him to sleep.
                     result = ("status=done Window hidden; still listening in the "
                               "background for 'Hey Jarvis'.")
                 except Exception as e:

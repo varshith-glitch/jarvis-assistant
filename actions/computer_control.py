@@ -659,6 +659,14 @@ _GENERIC = {
     "folder", "file", "files", "document", "video", "song", "photo", "image",
     "picture", "post", "result", "first", "row", "card", "thread", "label",
 }
+# Controls named after an ACTION on something ("More options for X", "Delete
+# X", "Mute X") are never clicked when the user only named X.
+_ACTION_WORDS = {
+    "more", "options", "actions", "menu", "close", "delete", "remove", "block",
+    "mute", "unmute", "archive", "pin", "unpin", "report", "exit", "leave",
+    "mark", "call", "video", "voice", "clear", "hide", "dismiss", "unfollow",
+    "follow", "like", "share", "forward", "reply", "react", "star", "edit",
+}
 # What people say -> what the control is called in the app's own labels.
 _SYNONYMS = {
     "message box": ["Type a message", "Message", "Write a message", "Send a message"],
@@ -705,20 +713,39 @@ def _fast_element(description: str):
         if getattr(view, "degraded", False) or not view.elements:
             return None
         sw, sh = pyautogui.size() if _PYAUTOGUI_OK() else (1920, 1080)
+        desc_low = (description or "").lower()
         for key in cands:
             want = screenview.fold(key)
             if len(want) < 2:
                 continue
-            for el in view.find(key, limit=6):
-                name = screenview.fold(el.name or "")
+            best, best_rank = None, 9
+            for el in view.find(key, limit=10):
+                raw = (el.name or "").strip()
+                name = screenview.fold(raw)
                 if not name or not el.enabled:
                     continue
-                if not (name == want or name.startswith(want) or
-                        (want in name and len(want) >= 3 and len(want) / max(1, len(name)) >= 0.25)):
-                    continue                       # only real, specific matches
                 if el.width <= 0 or el.height <= 0 or el.area > 0.4 * sw * sh:
                     continue
-                return el
+                # A control whose name merely MENTIONS the target is a different
+                # control: "More options for Charan Teja" is a menu button, not
+                # the profile (measured: the fast path clicked exactly that).
+                first = raw.lower().split()[0] if raw.split() else ""
+                if first in _ACTION_WORDS and first not in desc_low:
+                    continue
+                if name == want:
+                    rank = 0
+                elif name.startswith(want):
+                    rank = 1
+                elif want in name and len(want) / max(1, len(name)) >= 0.6:
+                    rank = 2
+                else:
+                    continue
+                if not el.interactable:
+                    rank += 3
+                if rank < best_rank:
+                    best, best_rank = el, rank
+            if best is not None:
+                return best
     except Exception as e:
         print(f"[ComputerControl] fast find: {e}")
     return None
@@ -912,6 +939,14 @@ def computer_control(
             raw  = params.get("keys", "")
             keys = [k.strip() for k in raw.split("+")] if isinstance(raw, str) else raw
             return _hotkey(*keys)
+
+        _shortcuts = {"undo": "ctrl+z", "redo": "ctrl+y", "select_all": "ctrl+a",
+                      "save": "ctrl+s", "new_tab": "ctrl+t", "close_tab": "ctrl+w",
+                      "refresh": "f5", "reload": "f5", "find": "ctrl+f",
+                      "zoom_in": "ctrl+plus", "zoom_out": "ctrl+minus", "back": "alt+left",
+                      "forward": "alt+right", "cut": "ctrl+x"}
+        if action in _shortcuts:
+            return _keys(_shortcuts[action])
 
         if action in ("press", "key", "press_key"):
             return _press(params.get("key") or params.get("keys") or "enter",

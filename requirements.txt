@@ -132,6 +132,9 @@ pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 
 # ── Wake word (this edition installs it: Jarvis is always listening) ─────────
 openwakeword>=0.6,<1
+# Windows has no IANA time-zone database; weather times need it (zoneinfo).
+tzdata>=2024.1
+certifi                      # core/tls: trusted roots for HTTPS (weather etc.)
 
 # ── (original note) local wake word ("Hey Jarvis") ───────────────────────────
 # Deliberately NOT installed by default — it's opt-in. Enable it (and download

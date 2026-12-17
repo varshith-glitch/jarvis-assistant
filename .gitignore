@@ -24,6 +24,8 @@ config/whatsapp_web/
 memory/long_term.json
 memory/*.json
 memory/*.db
+# runtime state the app writes while it runs (linked devices, queues)
+cloud_state/
 
 # ── Python build noise ────────────────────────────────────────────────────────
 __pycache__/
