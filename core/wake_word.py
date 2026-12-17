@@ -40,6 +40,8 @@ def _threshold_from_config() -> float:
 
 
 DEFAULT_THRESHOLD = _threshold_from_config()
+# Two frames in a row at or above this also count as the wake word.
+SUSTAINED_MIN = 0.18
 _IMPORT_LOCK = threading.RLock()   # every openwakeword import goes through this
 
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
@@ -229,6 +231,7 @@ class WakeWordDetector:
         import numpy as np
         import time as _time
         peak, loud, frames, last = 0.0, 0, 0, _time.monotonic()
+        prev_score = 0.0     # the previous frame's score, for the "sustained" rule
         while self._running:
             try:
                 frame = self._queue.get()
@@ -260,8 +263,16 @@ class WakeWordDetector:
                                      f"{self._threshold:.2f}), mic peak {loud}, "
                                      f"frames {frames}")
                     peak, loud, frames, last = 0.0, 0, 0, now
-                if score >= self._threshold:
-                    self._logger(f"detected (score {score:.2f})")
+                # A real "Hey Jarvis" stays high over consecutive frames; a noise
+                # spikes once. So a weaker score counts when it is sustained.
+                # Measured: a loud, clipping call (mic peak 31958) scored 0.25
+                # against the 0.30 bar and was missed, while calls that
+                # worked scored 0.35-0.93.
+                sustained = score >= SUSTAINED_MIN and prev_score >= SUSTAINED_MIN
+                prev_score = score
+                if score >= self._threshold or sustained:
+                    prev_score = 0.0
+                    self._logger(f"detected (score {score:.2f}{', sustained' if score < self._threshold else ''})")
                     # drain any backlog and clear the model, so one utterance is one wake
                     self._drain()
                     self._reset_model()
