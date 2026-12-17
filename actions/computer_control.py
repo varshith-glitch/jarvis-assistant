@@ -443,6 +443,17 @@ def _close_app(app_name: str, confirmed_index: int | None = None) -> str:
             processes=closed, verified=True,
         )
 
+    if still_open:
+        # Browsers, Teams, Discord... keep helper processes alive after their
+        # windows close (startup boost, updaters). What the user means by
+        # "closed" is: no window of it left on screen. Check exactly that.
+        if not _app_has_visible_window(target_name):
+            return outcome.done(
+                "close_app", app=app_name, closed=target_name,
+                processes=closed, verified=True,
+                note="all its windows are closed; only background helpers remain",
+            )
+
     if closed and still_open:
         # Partly gone. Common and benign for multi-process applications: the
         # window is shut and a background helper is taking its time. Said as
@@ -460,6 +471,28 @@ def _close_app(app_name: str, confirmed_index: int | None = None) -> str:
     )
 
 
+def _app_has_visible_window(process_name: str, wait: float = 3.0) -> bool:
+    """True while any ordinary on-screen window belongs to a process with this
+    name. Waits up to `wait` seconds for windows that are still closing."""
+    import time as _t
+    want = (process_name or "").lower().removesuffix(".exe")
+    if not want:
+        return True
+    deadline = _t.monotonic() + wait
+    while True:
+        try:
+            from core import screenview
+            wins = screenview.front_windows(60)
+        except Exception:
+            return True          # cannot tell -> do not claim it closed
+        if not any((exe or "").lower().rsplit("\\", 1)[-1].removesuffix(".exe") == want
+                   for _pid, exe, _title in wins):
+            return False
+        if _t.monotonic() >= deadline:
+            return True
+        _t.sleep(0.5)
+
+
 def _screen_find(description: str) -> tuple[int, int] | None:
     api_key = _get_api_key()
     if not api_key:
@@ -471,34 +504,49 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         from google.genai import types as gtypes
 
         _require_pyautogui()
+        # The assistant's own window is usually in front (the user just spoke
+        # to it) and hides the app the user means - bring that app forward.
+        try:
+            from core import screenact
+            if screenact.step_aside():
+                time.sleep(0.4)
+        except Exception as e:
+            print(f"[ComputerControl] step_aside failed: {e}")
         w, h  = pyautogui.size()
         img   = pyautogui.screenshot()
         buf   = io.BytesIO()
         img.save(buf, format="PNG")
         image_bytes = buf.getvalue()
 
+        # Gemini locates things reliably as a box normalised to 0-1000
+        # ([ymin, xmin, ymax, xmax]) - the format it was trained on. Asked for
+        # raw pixels it guessed x=85 for an icon at x=168 on a 1920-wide screen.
         prompt = (
-            f"This is a screenshot of a {w}×{h} pixel screen. "
-            f"Locate the UI element described as: '{description}'. "
-            f"Reply with ONLY the center coordinates as: x,y "
-            f"If the element is not visible, reply: NOT_FOUND"
+            f"Find the UI element described as: '{description}'. "
+            f"Reply with ONLY its bounding box as [ymin, xmin, ymax, xmax] "
+            f"normalized to 0-1000. If it is not visible, reply: NOT_FOUND"
         )
 
         from core import gemini
         response = gemini.call(
             [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
-            tier=gemini.FAST, timeout_ms=20_000,
+            tier=gemini.SMART, timeout_ms=30_000,
         )
         if response is None:
+            print("[ComputerControl] ⚠️ screen_find: no answer from the model")
             return None
 
         text = (response.text or "").strip()
+        print(f"[ComputerControl] screen_find '{description}' -> {text[:80]}")
         if "NOT_FOUND" in text.upper():
             return None
 
-        match = re.search(r"(\d+)\s*,\s*(\d+)", text)
-        if match:
-            return int(match.group(1)), int(match.group(2))
+        nums = [int(n) for n in re.findall(r"\d+", text)[:4]]
+        if len(nums) == 4:
+            ymin, xmin, ymax, xmax = nums
+            x = int((xmin + xmax) / 2 / 1000 * w)
+            y = int((ymin + ymax) / 2 / 1000 * h)
+            return max(0, min(w - 1, x)), max(0, min(h - 1, y))
 
     except Exception as e:
         print(f"[ComputerControl] ⚠️ screen_find failed: {e}")
@@ -645,10 +693,23 @@ def computer_control(
             return _focus_window(params.get("title", ""))
 
         if action in ("close_app", "close_application", "quit_app"):
-            return _close_app(
-                params.get("app_name") or params.get("text") or "",
-                confirmed_index=params.get("confirmed"),
-            )
+            target = (params.get("app_name") or params.get("text") or "").strip()
+            # "Close this window" / "close it": the app the user was looking at
+            # before speaking - the front window that is not the assistant's.
+            if target.lower() in ("", "this", "it", "this window", "current",
+                                  "current window", "front", "active",
+                                  "active window", "that", "that window",
+                                  "the window", "window"):
+                try:
+                    from core import screenview
+                    wins = screenview.front_windows(5)
+                    if wins:
+                        pid, exe, title = wins[0]
+                        target = (exe or "").rsplit("\\", 1)[-1].removesuffix(".exe") or title
+                        print(f"[ComputerControl] 'this window' -> {target} ({title})")
+                except Exception as e:
+                    print(f"[ComputerControl] front window lookup failed: {e}")
+            return _close_app(target, confirmed_index=params.get("confirmed"))
 
         if action == "random_data":
             dt     = params.get("type", "name")
@@ -684,9 +745,21 @@ TOOL = {
         "Closing a program is ALWAYS this tool, even when a plugin deals with "
         "that program (a game updater for Steam, a music plugin for Spotify): "
         "those plugins do their own jobs, they do not close the program. "
-        "Always name the application in 'app_name'; there is no action that "
-        "closes 'whatever is in front', because that is usually the assistant. "
+        "Name the application in 'app_name'. For 'close this window', 'close "
+        "it' or 'close this' use app_name='this' - it closes the app the user "
+        "was looking at, never the assistant. To close the ASSISTANT itself "
+        "('close Jarvis') use hide_jarvis, not this tool. "
         "To OPEN an application use the open_app tool instead. "
+        "THIS IS THE TOOL FOR ACTING ON WHAT IS ON THE USER'S REAL SCREEN: any "
+        "desktop app (WhatsApp, Settings, File Explorer, Spotify, games) or a "
+        "browser window the user already has open. To click something there, "
+        "use action='screen_click' with 'description' = what it looks like or "
+        "says on screen (e.g. 'the chat named Classmates in the WhatsApp chat "
+        "list', 'the message box at the bottom of WhatsApp'); then "
+        "action='type' with 'text' to type into it, and action='press' "
+        "key='enter' to send. Bring the app forward first with open_app or "
+        "action='focus_window'. If screen_click says not found, call "
+        "screen_process to look, then try again with a better description. "
         "Read the status the tool returns: 'done' means it was confirmed, "
         "'unverified' means it was requested and could NOT be confirmed - say "
         "so rather than claiming success - and 'ask' means nothing was done "

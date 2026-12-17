@@ -485,6 +485,11 @@ def _native_outcome(name: str, url: str) -> str:
     vocabulary.
     """
     running = bool(appidentity.running(name))
+    if url:
+        seen = _confirm_by_title(url)
+        if seen:
+            return outcome.done("browser_control", browser=name, url=url,
+                                page_on_screen=True, verified=True)
     if not url:
         if running:
             return outcome.done("browser_control", browser=name, opened=True,
@@ -499,6 +504,45 @@ def _native_outcome(name: str, url: str) -> str:
         "whether the page actually loaded, redirected or does not exist is NOT "
         "known, so it must not be described as open",
         browser=name, url=url, browser_running=running)
+
+
+_BROWSER_EXES = ("chrome", "msedge", "firefox", "brave", "opera", "opera_gx",
+                 "launcher", "vivaldi", "arc", "iexplore")
+
+
+def _confirm_by_title(url: str, wait: float = 8.0) -> str:
+    """After handing an address to the user's browser: wait for a browser
+    window whose title names the site ("youtube.com" -> "YouTube"). Returns
+    that window's title, or "" if none appeared. A title is what the page set
+    for itself, so it proves the page loaded - not just that it was asked for."""
+    import re as _re
+    import time as _t
+    from urllib.parse import urlparse
+    try:
+        host = urlparse(url if "://" in url else "https://" + url).hostname or ""
+    except Exception:
+        return ""
+    parts = [p for p in host.lower().split(".") if p not in ("www", "m", "web", "mail")]
+    if len(parts) >= 2:
+        key = parts[-2] if len(parts[-2]) > 2 else parts[0]   # youtube.com, bbc.co.uk
+    else:
+        key = parts[0] if parts else ""
+    key = _re.sub(r"[^a-z0-9]", "", key)
+    if len(key) < 3:
+        return ""
+    deadline = _t.monotonic() + wait
+    while _t.monotonic() < deadline:
+        _t.sleep(0.7)
+        try:
+            from core import screenview
+            for _pid, exe, title in screenview.front_windows(30):
+                stem = (exe or "").lower().rsplit("\\", 1)[-1].removesuffix(".exe")
+                flat = _re.sub(r"[^a-z0-9]", "", (title or "").lower())
+                if stem in _BROWSER_EXES and key in flat:
+                    return title
+        except Exception:
+            return ""
+    return ""
 
 
 def _open_native(url: str, browser_name: Optional[str]) -> str:
@@ -574,7 +618,12 @@ def _open_native(url: str, browser_name: Optional[str]) -> str:
         # the page loaded — the same gap that made open_app say "Opened
         # Spotify." off the back of a shell starting. Unlike the playwright
         # path above there is no page object here to read a url from, so this
-        # says what it actually knows.
+        # says what it actually knows - unless a browser window titled with
+        # the site's name shows up, which is the user's own confirmation too.
+        seen = _confirm_by_title(url)
+        if seen:
+            return outcome.done("browser_control", url=url,
+                                page_on_screen=True, verified=True)
         return outcome.unverified(
             "browser_control",
             "the address was handed to the system's default browser, which "
@@ -1184,6 +1233,13 @@ def browser_control(
     params  = parameters or {}
     action  = params.get("action", "").lower().strip()
     browser = params.get("browser", "").lower().strip() or None
+    # Words the model reaches for that mean an existing action. 'open' with
+    # no url means "open the browser"; go_to handles both.
+    _aliases = {"open": "go_to", "open_url": "go_to", "navigate": "go_to",
+                "visit": "go_to", "goto": "go_to", "go": "go_to",
+                "launch": "go_to", "open_browser": "go_to", "browse": "go_to",
+                "google": "search", "find": "search"}
+    action  = _aliases.get(action, action)
     result  = _unknown_action(action)
 
     if action == "switch":
@@ -1338,6 +1394,12 @@ def _log(player, text: str):
 TOOL = {
     "name": "browser_control",
     "description": (
+        "IMPORTANT: this tool works only in a browser window that IT opens "
+        "itself - it cannot see or touch windows already open on the user's "
+        "screen, and never desktop apps such as WhatsApp, Telegram, Spotify "
+        "or Settings. To click or type in something the user already has open "
+        "on screen, use computer_control action='screen_click' / 'type' "
+        "instead. "
         "Controls the web browser and everything INSIDE a web page: open an "
         "address, search, click, type, scroll, read the page, manage tabs, go "
         "back and forward. Anything happening on a website is this tool - it "

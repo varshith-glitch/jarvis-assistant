@@ -43,6 +43,32 @@ for _mod in (_gui_theme, _gui_metrics, _gui_hud, _gui_widgets, _gui_overlays,
 del _mod, _name, _value
 
 
+from PyQt6.QtCore import QObject, pyqtSignal
+
+
+class _FrontSignal(QObject):
+    """Lives on the UI thread; emitting `sig` from any thread (the wake-word
+    detector) runs the connected slot on the UI thread."""
+    sig = pyqtSignal()
+
+
+def _force_foreground(hwnd: int) -> None:
+    """Windows refuses SetForegroundWindow to a background process unless it
+    looks like the user just pressed a key - tap Alt first, the usual trick."""
+    if platform.system() != "Windows" or not hwnd:
+        return
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        u.ShowWindow(hwnd, 9)                       # SW_RESTORE
+        u.keybd_event(0x12, 0, 0, 0)                # Alt down
+        u.keybd_event(0x12, 0, 2, 0)                # Alt up
+        u.SetForegroundWindow(hwnd)
+        u.BringWindowToTop(hwnd)
+    except Exception as e:
+        print(f"[UI] bring to front failed: {e}")
+
+
 class _RootShim:
     def __init__(self, app: QApplication):
         self._app = app
@@ -104,7 +130,110 @@ class JarvisUI:
         self._app.setStyle("Fusion")
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
-        self._win.show()
+        # Background mode: closing the window hides it (no taskbar button) and
+        # the assistant keeps listening for "Hey Jarvis"; the tray icon opens
+        # it or quits for real. Only the tray's Quit (or "shut down") ends it.
+        self._app.setQuitOnLastWindowClosed(False)
+        self._woken_from_hidden = False
+        self._woke_once = False
+        self._front = _FrontSignal()
+        self._front.sig.connect(self._bring_to_front_now)
+        self._hide_sig = _FrontSignal()
+        self._hide_sig.sig.connect(self._hide_if_woken_now)
+        self._make_tray()
+
+        if "--minimized" in sys.argv:
+            # Started at login: build the window, then tuck it away entirely.
+            self._win.showMinimized()
+            from PyQt6.QtCore import QTimer
+            for _ms in (1500, 5000):
+                QTimer.singleShot(_ms, self._startup_hide)
+        else:
+            self._win.show()
+
+    # ── background mode ──────────────────────────────────────────────────────
+
+    def _make_tray(self) -> None:
+        try:
+            from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
+            from PyQt6.QtGui import QIcon
+            ico = Path(__file__).resolve().parent / "config" / "jarvis.ico"
+            self._tray = QSystemTrayIcon(QIcon(str(ico)), self._app)
+            self._tray.setToolTip("Jarvis - say 'Hey Jarvis'")
+            menu = QMenu()
+            menu.addAction("Open Jarvis", self._open_from_tray)
+            menu.addAction("Hide Jarvis", self._win.hide)
+            menu.addSeparator()
+            menu.addAction("Quit Jarvis", self._quit_for_real)
+            self._tray_menu = menu
+            self._tray.setContextMenu(menu)
+            self._tray.activated.connect(
+                lambda r: self._open_from_tray()
+                if r in (QSystemTrayIcon.ActivationReason.Trigger,
+                         QSystemTrayIcon.ActivationReason.DoubleClick) else None)
+            self._tray.show()
+        except Exception as e:
+            self._tray = None
+            print(f"[UI] tray icon unavailable: {e}")
+
+    def _startup_hide(self) -> None:
+        # A fresh install has no API key yet: the setup screen asking for it
+        # must stay on screen, or the new owner never sees it.
+        if not getattr(self._win, "_ready", True):
+            self._woke_once = True
+            self._win.showNormal()
+            self._win.raise_()
+            self._win.activateWindow()
+            return
+        if not self._woke_once:
+            self._win.hide()
+
+    def _open_from_tray(self) -> None:
+        self._woken_from_hidden = False      # opened by hand: stays open
+        self._bring_to_front_now()
+
+    def _quit_for_real(self) -> None:
+        print("[UI] Quit from tray")
+        try:
+            if self._tray:
+                self._tray.hide()
+        except Exception:
+            pass
+        self._app.quit()
+
+    def bring_to_front(self) -> None:
+        """Thread-safe: show the window in front of everything (called when
+        "Hey Jarvis" is heard while it is hidden or minimized)."""
+        self._front.sig.emit()
+
+    def _bring_to_front_now(self) -> None:
+        w = self._win
+        self._woke_once = True
+        try:
+            if w.isMinimized() or not w.isVisible():
+                self._woken_from_hidden = True
+                w.showNormal()
+            w.raise_()
+            w.activateWindow()
+            _force_foreground(int(w.winId()))
+        except Exception as e:
+            print(f"[UI] bring to front failed: {e}")
+
+    def hide_window(self) -> None:
+        """Thread-safe: hide the window now (keeps listening)."""
+        self._woken_from_hidden = True     # makes _hide_if_woken_now hide it
+        self._hide_sig.sig.emit()
+
+    def hide_if_woken(self) -> None:
+        """Thread-safe: the assistant went back to sleep - if the wake word is
+        what brought the window up, put it away again."""
+        self._hide_sig.sig.emit()
+
+    def _hide_if_woken_now(self) -> None:
+        if self._woken_from_hidden:
+            self._woken_from_hidden = False
+            self._win.hide()
+            print("[UI] Asleep -> hidden; say 'Hey Jarvis' to bring me back")
 
     @property
     def muted(self) -> bool:

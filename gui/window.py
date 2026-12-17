@@ -1159,6 +1159,33 @@ class MainWindow(QMainWindow):
         else:
             self.showFullScreen()
 
+    def closeEvent(self, event):
+        """Closing the window (X, Alt+F4, taskbar "Close window") minimises it
+        instead of quitting: the assistant keeps listening for "Hey Jarvis"
+        and comes back when called. Hold Shift while closing to really quit;
+        saying "shut down" quits too."""
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from PyQt6.QtCore import Qt
+            shift = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        except Exception:
+            shift = False
+        if event.spontaneous() and not shift:
+            event.ignore()
+            self.hide()      # gone from screen and taskbar; tray icon remains
+            print("[UI] Close -> hidden; still listening for 'Hey Jarvis'")
+            cb = getattr(self, "on_user_hide", None)
+            if cb:
+                try:
+                    cb()
+                except Exception as e:
+                    print(f"[UI] on_user_hide: {e}")
+            return
+        # Shift+close: quit for real (the app no longer quits on last window).
+        super().closeEvent(event)
+        from PyQt6.QtWidgets import QApplication
+        QApplication.quit()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._fit_side_columns()

@@ -1,4 +1,40 @@
-# ⚙️ MARK LVIII (58)
+# 🎙️ Jarvis — Always-Listening Edition (Windows)
+
+> A modified version of **[MARK LVIII by FatihMakes](https://github.com/FatihMakes/Mark-LVIII)**,
+> shared under the same **CC BY-NC 4.0** license — free to use and share,
+> **not for sale or any commercial use**. All credit for the original goes to FatihMakes.
+
+## ⚡ Install (Windows 10 / 11)
+
+1. Click the green **Code** button above → **Download ZIP**, and unzip it somewhere
+   permanent (for example `Documents\Jarvis`).
+2. Double-click **`Install Jarvis.bat`**. It installs everything by itself (Python too,
+   if you don't have it — it asks first).
+3. Paste your **own free Gemini API key** when Jarvis asks
+   (get one at <https://aistudio.google.com/apikey>).
+4. Done. Say **"Hey Jarvis"** any time — even with every window closed.
+
+**Your copy starts completely fresh.** Nothing of anyone else's is in this download:
+no API key, no memories, no logs. Everything personal is created
+on *your* PC and is never uploaded.
+
+## ✨ What this edition changes
+
+| | |
+|---|---|
+| 🌙 **Always listening, never in the way** | Starts hidden at login and on unlock. "Hey Jarvis" pops it up; closing the window (or "close Jarvis") hides it and it keeps listening. Tray icon → *Quit Jarvis* (or "shut down") stops it. |
+| 🗣️ **Voice interrupt** | Say "Hey Jarvis" while it talks to cut it off. |
+| 👀 **Acts on your real screen** | Clicks and types in the apps you see; "close this window" works. |
+| ✅ **Fewer "I can't confirm"** | Closing apps and opening websites are checked on screen and confirmed. |
+| 🧠 **Multi-step commands** | "Open WhatsApp, open the Classmates chat and type hi" runs every step. |
+| 💾 **~1 GB less memory** | One math thread instead of one per CPU core. |
+| 🛡️ **Secrets really ignored** | The original `.gitignore` had comments on the same line as file names, which Git does not support — so the API key file was *not* ignored. Fixed. |
+
+To undo auto-start: `Unregister-ScheduledTask -TaskName Jarvis -Confirm:$false` in PowerShell.
+
+---
+
+# ⚙️ MARK LVIII (58) — original README
 ### The Ultimate Cross-Platform Personal AI Assistant — By FatihMakes
 
 > 📺 **[Watch the full setup video on YouTube](https://www.youtube.com/@FatihMakes)**

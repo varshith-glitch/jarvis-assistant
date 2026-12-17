@@ -113,9 +113,14 @@ def unverified(action: str, reason: str, /, **facts: Any) -> str:
     "status=unverified" reliably rounds it off to "Done!" — this was watched
     happening, which is why the sentence spells out what may not be said.
     """
+    # Still honest - it never becomes "Done!" - but said the way a person
+    # would: "Opening it now", not a paragraph about confirmation on every
+    # command, which users heard as the assistant failing.
     return _line(UNVERIFIED, action, {**facts, "reason": reason}) + (
-        " -- NOT confirmed. Tell the user plainly that you asked and cannot "
-        "confirm it worked, and say what they can check. Do NOT say it is done."
+        " -- not confirmed yet. Say it in ONE short phrase as something under "
+        "way ('Opening it now', 'Sent', 'Closing it'), and do NOT say it is "
+        "done or finished. Do not talk about confirming or checking unless the "
+        "user asks whether it worked."
     )
 
 

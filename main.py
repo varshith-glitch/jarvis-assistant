@@ -1,3 +1,13 @@
+import os as _os_env
+# ── Memory: one math thread ───────────────────────────────────────────────────
+# OpenBLAS (numpy) and OpenMP/onnxruntime reserve a buffer per CPU core on
+# import. Measured on a 16-thread laptop: 1,332 MB committed at idle, 238 MB
+# with these set - nothing here needs parallel linear algebra. Must run before
+# numpy is imported anywhere; setdefault keeps any value the user chose.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMEXPR_NUM_THREADS"):
+    _os_env.environ.setdefault(_v, "1")
+
 import platform as _platform
 import subprocess as _subprocess
 
@@ -23,6 +33,20 @@ if _platform.system() == "Windows":
 # down on startup. Reconfiguring to UTF-8 with a replacement fallback costs
 # nothing and makes the app launch the same way in every locale.
 import sys as _sys
+
+# Started from a shortcut (pythonw) there is no console: keep a log file so a
+# crash or a wake word that never fired can be diagnosed afterwards.
+if _sys.stdout is None or _sys.stderr is None:
+    try:
+        from pathlib import Path as _P
+        _logp = _P(__file__).resolve().parent / "jarvis_run.log"
+        if _logp.exists() and _logp.stat().st_size > 5_000_000:
+            _logp.replace(_logp.with_suffix(".old.log"))
+        _lf = open(_logp, "a", encoding="utf-8", errors="replace", buffering=1)
+        _sys.stdout = _sys.stdout or _lf
+        _sys.stderr = _sys.stderr or _lf
+    except Exception:
+        pass
 
 for _stream in ("stdout", "stderr"):
     try:
@@ -448,11 +472,28 @@ TOOL_DECLARATIONS = [
     {
         "name": "shutdown_jarvis",
         "description": (
-            "Shuts the assistant's program down completely - it closes at once. "
-            "Only when the user explicitly asks to quit, close, exit or turn off "
-            "the assistant itself ('shut down', 'close Jarvis', 'exit'), in any "
-            "language. NOT for thanks, 'that's all', 'bye', 'see you' or the end "
-            "of a topic: then just answer briefly - the assistant stays on."
+            "Shuts the assistant's program down COMPLETELY - it stops listening "
+            "and 'Hey Jarvis' will no longer work until it is started again. "
+            "ONLY when the user explicitly says 'shut down', 'quit completely', "
+            "'turn yourself off' or 'exit the program'. For 'close Jarvis', "
+            "'close yourself', 'hide', 'minimize yourself', 'go away', "
+            "'close your window' use hide_jarvis instead. NOT for thanks, "
+            "'that's all', 'bye' or the end of a topic: then just answer briefly."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        }
+    },
+    {
+        "name": "hide_jarvis",
+        "description": (
+            "Hides the assistant's own window from the screen and taskbar; it "
+            "keeps running in the background and comes back when the user says "
+            "'Hey Jarvis'. Use for 'close Jarvis', 'close yourself', 'close "
+            "your window', 'hide', 'minimize yourself', 'go away', 'get out of "
+            "the way', in any language. Say one very short goodbye like "
+            "'Call me if you need me.'"
         ),
         "parameters": {
             "type": "OBJECT",
@@ -644,6 +685,12 @@ class JarvisLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        # Closing the window means "I'm done": go to sleep at once, so the
+        # next "Hey Jarvis" wakes it and brings the window back.
+        try:
+            self.ui._win.on_user_hide = self._on_window_hidden
+        except Exception:
+            pass
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
         self._reconnect_event: asyncio.Event | None = None
@@ -794,18 +841,76 @@ class JarvisLive:
             return self._wake_detector.start()
         return True
 
+    def _on_window_hidden(self) -> None:
+        if self._wake_enabled:
+            try:
+                self.interrupt()
+            except Exception:
+                pass
+            self.sleep(reason="window closed")
+
     def _on_wake_detected(self) -> None:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
+        if self._awake:
+            with self._speaking_lock:
+                speaking = self._is_speaking
+            if speaking:
+                print("[Wake] 'Hey Jarvis' while speaking - interrupting")
+                self._last_user_speech = time.monotonic()
+                self.interrupt()
+            else:
+                # Awake but the window was closed/hidden: show it again.
+                self._last_user_speech = time.monotonic()
+                try:
+                    self.ui.bring_to_front()
+                except Exception:
+                    pass
+            return
         self.wake(reason="wake word")
 
     def wake(self, reason: str = "wake word") -> None:
         if self._awake:
             return
         self._awake = True
-        self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
+        woke_at = time.monotonic()
+        self._last_user_speech = woke_at   # start the auto-sleep clock now
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
+        print(f"[Wake] Awake - {reason}")
+
+        # Come to the front from the taskbar, so "Hey Jarvis" works from the
+        # desktop or any other app.
+        try:
+            self.ui.bring_to_front()
+        except Exception as e:
+            print(f"[Wake] bring_to_front: {e}")
+
+        # Answer the call: a chime at once, and a spoken "Yes, sir?" if the
+        # user does not go straight on with a command ("Hey Jarvis, open
+        # YouTube" should just open YouTube, not be talked over).
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_OK)
+        except Exception:
+            pass
+
+        loop = self._loop
+        if loop is not None and reason == "wake word":
+            async def _greet_if_quiet():
+                await asyncio.sleep(2.0)
+                if self._awake and self._last_user_speech <= woke_at:
+                    with self._speaking_lock:
+                        if self._is_speaking:
+                            return
+                    self.speak("[WAKE WORD] The user just called you by saying "
+                               "'Hey Jarvis' and has not said anything else yet. "
+                               "Reply with a very short, natural acknowledgement "
+                               "such as 'Yes, sir?' and nothing more.")
+            try:
+                asyncio.run_coroutine_threadsafe(_greet_if_quiet(), loop)
+            except Exception as e:
+                print(f"[Wake] greet: {e}")
 
     def sleep(self, reason: str = "timeout") -> None:
         if not self._awake:
@@ -817,6 +922,10 @@ class JarvisLive:
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
         self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
+        try:
+            self.ui.hide_if_woken()     # woken from hidden -> hide again
+        except Exception as e:
+            print(f"[Wake] hide: {e}")
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -1649,7 +1758,18 @@ class JarvisLive:
                         print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
                         _stall = "camera"
                     else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                        # Look past the assistant's own window at the app the
+                        # user was working in - otherwise the picture is mostly
+                        # this HUD.
+                        def _aside_then_capture():
+                            try:
+                                from core import screenact
+                                if screenact.step_aside():
+                                    time.sleep(0.4)
+                            except Exception as _e:
+                                print(f"[Vision] step_aside failed: {_e}")
+                            return _capture_screen()
+                        img_b, mime_t = await loop.run_in_executor(None, _aside_then_capture)
                         print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
                         _stall = "screen"
                     self._pending_vision = (img_b, mime_t, user_text, angle)
@@ -1685,6 +1805,20 @@ class JarvisLive:
                     result = ("Monitoring: " + ", ".join(topics)) if topics else "No topics are being monitored."
                 else:
                     result = "Specify action (add/remove/list) and a topic."
+
+            elif name == "hide_jarvis":
+                try:
+                    self.ui.hide_window()
+                    # Sleep once the goodbye has been said, so the next
+                    # "Hey Jarvis" wakes it and shows the window again.
+                    async def _sleep_after_goodbye():
+                        await asyncio.sleep(4.0)
+                        self.sleep(reason="hidden on request")
+                    self._keep_task(asyncio.create_task(_sleep_after_goodbye()))
+                    result = ("status=done Window hidden; still listening in the "
+                              "background for 'Hey Jarvis'.")
+                except Exception as e:
+                    result = f"status=failed could not hide: {e}"
 
             elif name == "shutdown_jarvis":
                 self.ui.write_log("SYS: Shutdown requested.")
@@ -1828,6 +1962,13 @@ class JarvisLive:
                 if det is not None:
                     det.feed(indata)
                 return
+            # Awake, the wake word keeps listening too: "Hey Jarvis" brings
+            # the window back if it was closed, and interrupts speech.
+            if self._wake_enabled:
+                det = self._wake_detector
+                if det is not None and det.ready:
+                    det.feed(indata)
+
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
 
@@ -1841,6 +1982,11 @@ class JarvisLive:
             # the echo of what we are playing right now", sustained long enough
             # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
+                # Voice interrupt: the local "Hey Jarvis" detector keeps
+                # listening while JARVIS talks. Its own voice never says the
+                # wake phrase, so echo cannot trigger it - saying "Hey Jarvis"
+                # (or "Jarvis, stop") cuts the answer off and opens the mic.
+                # (The detector was already fed above.)
                 # Nothing is streamed while JARVIS talks.
                 #
                 # Interrupting by voice used to live here: `EchoGuard` can pick a

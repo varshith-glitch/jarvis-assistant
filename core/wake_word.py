@@ -26,8 +26,22 @@ from typing import Callable
 
 # Pretrained openwakeword model that listens for "Hey Jarvis".
 WAKE_MODEL = "hey_jarvis"
-# Score in [0,1]; above this counts as a detection. Tunable per environment.
-DEFAULT_THRESHOLD = 0.5
+# Score in [0,1]; above this counts as a detection. 0.5 missed real users on a
+# laptop mic array (and plain "Jarvis" scores lower than "Hey Jarvis"), so the
+# default is 0.3; "wake_threshold" in config/api_keys.json overrides it.
+def _threshold_from_config() -> float:
+    try:
+        import json
+        p = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
+        v = float(json.loads(p.read_text(encoding="utf-8")).get("wake_threshold", 0.3))
+        return min(0.9, max(0.1, v))
+    except Exception:
+        return 0.3
+
+
+DEFAULT_THRESHOLD = _threshold_from_config()
+_IMPORT_LOCK = threading.RLock()   # every openwakeword import goes through this
+
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
 SAMPLE_RATE = 16000
 
@@ -52,7 +66,8 @@ def is_ready() -> bool:
     if not is_installed():
         return False
     try:
-        import openwakeword
+        with _IMPORT_LOCK:
+            import openwakeword
         models_dir = Path(openwakeword.__file__).resolve().parent / "resources" / "models"
         if not models_dir.is_dir():
             return False
@@ -135,11 +150,27 @@ class WakeWordDetector:
         Safe to call again — a no-op if already running. Never raises."""
         if self._running:
             return True
-        try:
-            from openwakeword.model import Model
-            self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
-        except Exception as e:
-            self._logger(f"Wake word: could not load model — {e}")
+        # At boot another thread may be importing openwakeword at the same
+        # moment (the settings drawer warms it up), and a second importer then
+        # sees a half-initialised module: "partially initialized module
+        # 'openwakeword' ... circular import". Serialise the import and retry,
+        # so a startup race can never leave the assistant without its wake word.
+        import time as _time
+        last_err = None
+        for attempt in range(6):
+            try:
+                with _IMPORT_LOCK:
+                    from openwakeword.model import Model
+                    self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                self._model = None
+                self._logger(f"Wake word: load attempt {attempt + 1} failed — {e}; retrying")
+                _time.sleep(1.5)
+        if last_err is not None:
+            self._logger(f"Wake word: could not load model — {last_err}")
             self._notify("Wake word unavailable — use the WAKE NOW button.")
             self._model = None
             return False
@@ -196,6 +227,8 @@ class WakeWordDetector:
 
     def _loop(self) -> None:
         import numpy as np
+        import time as _time
+        peak, loud, frames, last = 0.0, 0, 0, _time.monotonic()
         while self._running:
             try:
                 frame = self._queue.get()
@@ -204,7 +237,10 @@ class WakeWordDetector:
                 if self._reset_pending:
                     self._reset_pending = False
                     self._reset_model()
-                scores = self._model.predict(np.asarray(frame, dtype=np.int16))
+                arr = np.asarray(frame, dtype=np.int16)
+                frames += 1
+                loud = max(loud, int(np.abs(arr).max()) if arr.size else 0)
+                scores = self._model.predict(arr)
                 score = 0.0
                 if isinstance(scores, dict):
                     # match the jarvis model regardless of exact key suffix
@@ -213,7 +249,19 @@ class WakeWordDetector:
                             score = max(score, float(v))
                     if score == 0.0 and scores:
                         score = max(float(v) for v in scores.values())
+                # Diagnostics: every 20 s, how close the best attempt came and
+                # how loud the mic was - so "it doesn't hear me" can be told
+                # apart from "the mic is silent" and "the score is just short".
+                peak = max(peak, score)
+                now = _time.monotonic()
+                if now - last >= 20:
+                    if peak >= 0.05 or loud < 50:
+                        self._logger(f"heard: best score {peak:.2f} (needs "
+                                     f"{self._threshold:.2f}), mic peak {loud}, "
+                                     f"frames {frames}")
+                    peak, loud, frames, last = 0.0, 0, 0, now
                 if score >= self._threshold:
+                    self._logger(f"detected (score {score:.2f})")
                     # drain any backlog and clear the model, so one utterance is one wake
                     self._drain()
                     self._reset_model()
