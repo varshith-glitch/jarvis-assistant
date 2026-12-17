@@ -252,9 +252,35 @@ def _launch_desktop(app: App) -> bool:
     return True
 
 
-def catalog(refresh: bool = False) -> list[App]:
-    """Every program this computer lists, cached. Empty when it cannot be read."""
+_refreshing = False
+
+
+def _refresh_in_background() -> None:
+    """Re-read the list without making the user wait for it (2-10 s)."""
+    global _refreshing
+    if _refreshing:
+        return
+    _refreshing = True
+    def run():
+        global _refreshing
+        try:
+            catalog(refresh=True, _wait=True)
+        finally:
+            _refreshing = False
+    threading.Thread(target=run, daemon=True, name="apps-refresh").start()
+
+
+def catalog(refresh: bool = False, _wait: bool = False) -> list[App]:
+    """Every program this computer lists, cached. Empty when it cannot be read.
+    Once a list is in hand it is answered from at once; an expired or
+    refresh-requested list is re-read in the background (measured: a blocking
+    re-read made "open X" take ~10 s on a busy PC)."""
     global _cache
+    stamp, apps = _cache
+    if apps and not _wait:
+        if refresh or time.monotonic() - stamp >= CACHE_S:
+            _refresh_in_background()
+        return apps
     with _lock:
         stamp, apps = _cache
         if apps and not refresh and time.monotonic() - stamp < CACHE_S:

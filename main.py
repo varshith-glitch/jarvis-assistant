@@ -670,6 +670,13 @@ class JarvisLive:
         self._echo                 = EchoGuard()
         self._barge_buf: list      = []      # mic blocks that sound like the user while JARVIS talks
         self._barge_miss           = 0       # quiet blocks inside that evidence (gaps between words)
+        # Read the installed-programs list now, in the background, so the
+        # first "open X" does not wait 2-10 s for it.
+        try:
+            from core import installed_apps as _ia
+            threading.Thread(target=_ia.catalog, daemon=True, name="apps-warm").start()
+        except Exception:
+            pass
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
