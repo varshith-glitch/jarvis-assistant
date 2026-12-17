@@ -26,6 +26,12 @@ Safari (iPhone), paste your Gemini key, then **Add to Home screen**.
 * **FRIDAY** is Jarvis's sister for phones: a female voice (Kore, Aoede, Leda or Zephyr),
   a glassmorphism design and a living colour orb that moves with your voice and hers.
 * Tap the orb and talk; FRIDAY answers out loud. Or type, or tap a suggestion.
+* **Hands-free "Hey FRIDAY"** while the app is open: say *"Hey FRIDAY, what's the weather?"*
+  and she answers; after ~8 s of quiet she goes back to waiting for her name. (Phones never
+  let web apps listen while closed or locked.) Long-press her icon → *Talk to FRIDAY* to
+  open straight into talking.
+* Light on the phone: no full-screen blur repaints, the orb idles at 30 fps and stops
+  when she's off screen, and the chat keeps only the last 60 messages.
 * Searches Google for current answers (news, weather, scores).
 * **Safe by design:** no APK, no app store install — it runs inside the browser's
   sandbox. It can only talk to Google's Gemini service (a security policy blocks every

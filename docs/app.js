@@ -35,7 +35,17 @@ const store = {
   },
   get voice() { const v = localStorage.getItem('friday_voice'); return FEMALE_VOICES.includes(v) ? v : 'Kore'; },
   set voice(v) { localStorage.setItem('friday_voice', v); },
+  get handsfree() { return localStorage.getItem('friday_handsfree') !== 'off'; },
+  set handsfree(v) { localStorage.setItem('friday_handsfree', v ? 'on' : 'off'); },
 };
+// "Hey FRIDAY" while the app is open: the browser's own speech recognition
+// listens for the name (Chrome/Edge on Android, Safari on iPhone with Siri &
+// Dictation enabled). Phones never let a web app listen when it is closed.
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+// "Hey/Hi/OK FRIDAY" anywhere, or "FRIDAY" opening the sentence - so talking
+// ABOUT Friday ("it's Friday today") does not wake her.
+const WAKE_RE = /(?:^\s*|\b(?:hey|hi|ok|okay)[\s,]+)fri\s?day\b[\s,.!?]*/i;
+let wake = null, wakeArmed = false, lastHeard = 0;
 
 let ws = null, wsReady = null, modelIdx = 0;
 let micCtx = null, micNode = null, micStream = null, micAnalyser = null, listening = false;
@@ -47,7 +57,7 @@ const STATUS = { idle: 'Tap to talk', connecting: 'Connecting…', listening: 'L
                  thinking: 'Thinking…', speaking: 'Speaking — tap to stop' };
 function setMode(m) {
   mode = m;
-  $('status').textContent = STATUS[m] || '';
+  $('status').textContent = m === 'idle' && wake ? 'Say “Hey FRIDAY” — or tap' : (STATUS[m] || '');
   $('orbBtn').classList.toggle('active', m !== 'idle');
 }
 function settle() { setMode(sources.size ? 'speaking' : listening ? 'listening' : 'idle'); }
@@ -56,8 +66,10 @@ function bubble(kind, text) {
   const d = document.createElement('div');
   d.className = 'msg ' + kind + (kind === 'sys' ? '' : kind === 'fr' ? ' glass' : '');
   d.textContent = text;
-  $('log').appendChild(d);
-  $('log').scrollTop = $('log').scrollHeight;
+  const log = $('log');
+  log.appendChild(d);
+  while (log.childElementCount > 60) log.firstElementChild.remove();   // keep memory flat
+  log.scrollTop = log.scrollHeight;
   return d;
 }
 function sys(text) { bubble('sys', text); }
@@ -87,7 +99,16 @@ function audioLevel() {
   for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; s += v * v; }
   return Math.min(1, Math.sqrt(s / buf.length) * 4);
 }
+// Performance: full 60 fps only while sound is moving the orb; 30 fps when
+// idle; nothing at all while the app is off screen (the loop is stopped and
+// restarted by visibilitychange below).
+let rafId = 0, lastDraw = 0;
+const PTS = 48;
 function drawOrb(now) {
+  rafId = requestAnimationFrame(drawOrb);
+  const busy = mode === 'listening' || mode === 'speaking';
+  if (!busy && now - lastDraw < 32) return;
+  lastDraw = now;
   const t = (now - t0) / 1000;
   const target = audioLevel();
   level += (target - level) * (target > level ? 0.35 : 0.08);           // fast attack, slow release
@@ -111,8 +132,8 @@ function drawOrb(now) {
     const ox = C + Math.cos(L.ph + t * 0.5 * L.sp * spin) * base * 0.3;
     const oy = C + Math.sin(L.ph + t * 0.5 * L.sp * spin) * base * 0.3;
     g.beginPath();
-    for (let i = 0; i <= 72; i++) {
-      const th = (i / 72) * Math.PI * 2;
+    for (let i = 0; i <= PTS; i++) {
+      const th = (i / PTS) * Math.PI * 2;
       const wob = Math.sin(L.k[0] * th + t * 1.6 * L.sp + L.ph) * 0.6 + Math.sin(L.k[1] * th - t * 1.1 + L.ph * 2) * 0.4;
       const r = base * 0.78 * (1 + energy * 0.35 * wob);
       const x = ox + Math.cos(th + rot) * r;
@@ -139,9 +160,12 @@ function drawOrb(now) {
   g.fillStyle = halo;
   g.beginPath(); g.arc(C, C, W / 2, 0, Math.PI * 2); g.fill();
   g.globalCompositeOperation = 'source-over';
-  requestAnimationFrame(drawOrb);
 }
-requestAnimationFrame(drawOrb);
+function orbRun(on) {
+  if (on && !rafId) rafId = requestAnimationFrame(drawOrb);
+  if (!on && rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+}
+orbRun(true);
 
 // ── Base64 <-> PCM ──────────────────────────────────────────────────────────
 function toB64(b) {
@@ -211,6 +235,7 @@ function handle(msg) {
   const sc = msg.serverContent;
   if (!sc) { if (msg.goAway) sys('Session ending soon — tap the orb again to continue.'); return; }
   if (sc.interrupted) { stopPlayback(); curFr = null; settle(); }
+  lastHeard = performance.now();
   if (sc.inputTranscription && sc.inputTranscription.text) {
     if (!curMe) curMe = bubble('me', '');
     curMe.textContent += sc.inputTranscription.text;
@@ -323,15 +348,86 @@ async function sendText(text) {
 }
 
 // ── Controls ────────────────────────────────────────────────────────────────
-$('orbBtn').addEventListener('click', async () => {
+async function talk() {
   ensureOut();                                         // must happen inside the tap (iOS)
   if (sources.size) { stopPlayback(); settle(); return; }
-  if (listening) { stopListening(); return; }
+  if (listening) { stopListening(); startWake(); return; }
+  wakeArmed = store.handsfree && !!SR;                 // the first tap arms "Hey FRIDAY"
+  stopWake();
   try {
     await connect();
     await startListening();
-  } catch (e) { explain(e); stopListening(false); }
-});
+    lastHeard = performance.now();
+  } catch (e) { explain(e); stopListening(false); startWake(); }
+}
+
+// ── "Hey FRIDAY" (hands-free while the app is open) ─────────────────────────
+function startWake() {
+  if (!SR || !wakeArmed || wake || listening || document.hidden || !store.key) { settle(); return; }
+  const r = new SR();
+  r.continuous = true;
+  r.interimResults = true;
+  r.lang = navigator.language || 'en-US';
+  r.onresult = (e) => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const said = e.results[i][0].transcript;
+      const m = said.match(WAKE_RE);
+      if (!m) continue;
+      const rest = said.slice(m.index + m[0].length).trim();
+      if (!e.results[i].isFinal && rest.length < 3) return;   // wait: a command may follow
+      wake = null;
+      try { r.abort(); } catch {}
+      onWakePhrase(e.results[i].isFinal ? rest : '');
+      return;
+    }
+  };
+  r.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      wakeArmed = false;
+      sys('Hands-free "Hey FRIDAY" isn\'t available in this browser. Tap the orb to talk.');
+    }
+  };
+  r.onend = () => {
+    if (wake === r) wake = null;
+    if (wakeArmed && !listening && !document.hidden) setTimeout(startWake, 350);  // keep waiting
+    else settle();
+  };
+  wake = r;
+  try { r.start(); } catch { wake = null; }
+  settle();
+}
+function stopWake() {
+  const r = wake;
+  wake = null;
+  if (r) { try { r.abort(); } catch {} }
+}
+async function onWakePhrase(command) {
+  if (listening) return;
+  ensureOut();
+  try {
+    await connect();
+    if (command) {
+      bubble('me', command);
+      curMe = null;
+      ws.send(JSON.stringify({ realtimeInput: { text: command } }));
+    }
+    await startListening();                            // keep the conversation going
+    lastHeard = performance.now();
+  } catch (e) { explain(e); stopListening(false); startWake(); }
+}
+// End a hands-free conversation after ~8 s of quiet, then wait for the name
+// again. Closing the session also saves the user's free Gemini allowance.
+setInterval(() => {
+  if (wakeArmed && listening && !sources.size && mode !== 'thinking' &&
+      performance.now() - lastHeard > 8000) {
+    stopListening();
+    startWake();
+  }
+}, 1000);
+$('orbBtn').addEventListener('click', talk);
+// Launch mode: one tap anywhere starts talking (phones only allow the mic
+// and speaker to start from a tap, so this is the shortest legal path).
+$('launch').addEventListener('click', () => { $('launch').classList.add('hidden'); talk(); });
 $('textForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const text = $('textIn').value.trim();
@@ -351,7 +447,15 @@ $('saveKey').addEventListener('click', () => {
   show('main');
 });
 function openMenu(open) { $('menu').classList.toggle('hidden', !open); $('scrim').classList.toggle('hidden', !open); }
-$('menuBtn').addEventListener('click', () => { $('voiceSel').value = store.voice; openMenu(true); });
+$('menuBtn').addEventListener('click', () => {
+  $('voiceSel').value = store.voice;
+  $('handsChk').checked = store.handsfree;
+  openMenu(true);
+});
+$('handsChk').addEventListener('change', (e) => {
+  store.handsfree = e.target.checked;
+  if (e.target.checked) { wakeArmed = !!SR; startWake(); } else { wakeArmed = false; stopWake(); settle(); }
+});
 $('closeMenu').addEventListener('click', () => openMenu(false));
 $('scrim').addEventListener('click', () => openMenu(false));
 $('voiceSel').addEventListener('change', (e) => { store.voice = e.target.value; if (ws) ws.close(); });
@@ -365,9 +469,44 @@ $('forgetKey').addEventListener('click', () => {
   show('setup');
 });
 
-// Never listen hidden: the mic stops the moment the app leaves the screen.
-document.addEventListener('visibilitychange', () => { if (document.hidden && listening) stopListening(); });
+// Never listen hidden: the mic stops the moment the app leaves the screen,
+// the orb stops drawing, and the speaker context is suspended.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (listening) stopListening();
+    stopWake();
+    orbRun(false);
+    if (outCtx && !sources.size) outCtx.suspend().catch(() => {});
+  } else {
+    orbRun(true);
+    if (outCtx) outCtx.resume().catch(() => {});
+    startWake();
+  }
+});
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 show(store.key ? 'main' : 'setup');
 setMode('idle');
+
+// Arm "Hey FRIDAY": at once if the mic was already allowed for this site,
+// otherwise on the first tap anywhere (phones need one tap for mic & sound).
+function arm() {
+  if (!SR || !store.handsfree || !store.key) return;
+  ensureOut();
+  wakeArmed = true;
+  startWake();
+}
+document.addEventListener('pointerdown', function first(e) {
+  if (e.target.closest('#orbBtn, #launch, #menu, #menuBtn, #setup, form')) return;  // those act on their own
+  document.removeEventListener('pointerdown', first);
+  arm();
+});
+if (SR && navigator.permissions) {
+  navigator.permissions.query({ name: 'microphone' })
+    .then((p) => { if (p.state === 'granted') arm(); }).catch(() => {});
+}
+if (!SR) $('handsRow').classList.add('hidden');
+if (store.key && /[?&#]talk\b/.test(location.search + location.hash)) {
+  $('launch').classList.remove('hidden');
+  history.replaceState(null, '', location.pathname);  // a reload is a normal open
+}

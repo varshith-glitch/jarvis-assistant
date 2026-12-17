@@ -14,20 +14,27 @@ body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 
 .hidden { display: none !important; }
 button { font: inherit; color: inherit; cursor: pointer; }
 
-/* Moving colour light under the glass */
-.aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; filter: blur(60px) saturate(140%); }
-.aurora i { position: absolute; width: 70vmax; height: 70vmax; border-radius: 50%; opacity: .45; }
-.a1 { background: radial-gradient(circle, var(--violet), transparent 65%); top: -25vmax; left: -20vmax; animation: drift1 22s ease-in-out infinite alternate; }
-.a2 { background: radial-gradient(circle, var(--pink), transparent 65%); bottom: -30vmax; right: -25vmax; animation: drift2 26s ease-in-out infinite alternate; }
-.a3 { background: radial-gradient(circle, var(--blue), transparent 65%); top: 30%; left: 20%; opacity: .3; animation: drift3 30s ease-in-out infinite alternate; }
+/* Moving colour light under the glass.
+   Performance: no CSS blur filter here - the radial gradients are already
+   soft, so the phone never re-blurs full-screen layers. Only `transform`
+   animates, which the GPU composites without repainting. */
+.aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.aurora i { position: absolute; width: 80vmax; height: 80vmax; border-radius: 50%; opacity: .5; will-change: transform; }
+.a1 { background: radial-gradient(circle, rgba(139,92,246,.9) 0%, rgba(139,92,246,.35) 35%, transparent 68%); top: -30vmax; left: -25vmax; animation: drift1 22s ease-in-out infinite alternate; }
+.a2 { background: radial-gradient(circle, rgba(236,72,153,.85) 0%, rgba(236,72,153,.3) 35%, transparent 68%); bottom: -35vmax; right: -30vmax; animation: drift2 26s ease-in-out infinite alternate; }
+.a3 { background: radial-gradient(circle, rgba(59,130,246,.8) 0%, rgba(59,130,246,.25) 35%, transparent 68%); top: 25%; left: 15%; opacity: .35; animation: drift3 30s ease-in-out infinite alternate; }
 @keyframes drift1 { to { transform: translate(18vmax, 22vmax) scale(1.1); } }
 @keyframes drift2 { to { transform: translate(-20vmax, -16vmax) scale(.9); } }
 @keyframes drift3 { to { transform: translate(-14vmax, 12vmax) scale(1.2); } }
 
-/* Glass */
+/* Glass. Real frosted glass (backdrop-filter) is costly on phones, so it is
+   used only on the few fixed surfaces; chips and chat bubbles get the same
+   look from a translucent fill, which costs nothing per frame. */
 .glass { background: var(--glass); border: 1px solid var(--edge);
-  -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%);
   box-shadow: 0 8px 32px rgba(0, 0, 0, .25), inset 0 1px 0 rgba(255, 255, 255, .12); }
+.topbar, .dock, .sheet, .drawer, .launch {
+  -webkit-backdrop-filter: blur(16px) saturate(160%); backdrop-filter: blur(16px) saturate(160%); }
+.chip, .msg.fr { background: rgba(255, 255, 255, .1); box-shadow: 0 4px 16px rgba(0, 0, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .1); }
 
 .topbar { margin: 10px 14px 0; padding: 10px 14px; border-radius: 20px; display: flex; align-items: center; justify-content: space-between; }
 .brand { font-weight: 700; letter-spacing: 5px; font-size: 15px; display: flex; align-items: center; gap: 10px; }
@@ -78,7 +85,7 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .stage { display: flex; flex-direction: column; align-items: center; padding: 4px 0 0; }
 .status { font-size: 13px; letter-spacing: .5px; color: var(--soft); min-height: 18px; transition: opacity .3s; }
 .orbbtn { width: 150px; height: 150px; border: none; background: none; padding: 0; border-radius: 50%; transition: transform .4s cubic-bezier(.2, .9, .3, 1.3); }
-.orbbtn canvas { width: 100%; height: 100%; display: block; filter: blur(4px) saturate(1.35); }
+.orbbtn canvas { width: 100%; height: 100%; display: block; filter: blur(3px) saturate(1.35); }
 .orbbtn.active { transform: scale(1.12); }
 .orbbtn:active { transform: scale(.94); }
 
@@ -96,6 +103,22 @@ main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .grab { width: 42px; height: 5px; border-radius: 3px; background: var(--edge); margin: 0 auto; }
 .setrow { display: flex; align-items: center; gap: 14px; color: var(--soft); }
 .setrow .field { flex: 1; }
+.toggle { justify-content: space-between; margin: 14px 0 4px; color: var(--ink); }
+.toggle small { color: var(--faint); font-size: 12px; }
+.toggle input { appearance: none; -webkit-appearance: none; width: 50px; height: 30px; border-radius: 15px; flex-shrink: 0;
+  background: rgba(255, 255, 255, .18); position: relative; transition: background .2s; }
+.toggle input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%;
+  background: #fff; transition: transform .2s; }
+.toggle input:checked { background: linear-gradient(90deg, #a78bfa, #f472b6); }
+.toggle input:checked::after { transform: translateX(20px); }
 @keyframes up { from { transform: translateY(100%); } }
+
+/* Launch mode (opened by "Hey Siri, FRIDAY" / "Hey Google, open FRIDAY"):
+   one big glowing target - a single tap anywhere starts talking. */
+.launch { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 18px; background: rgba(11, 10, 26, .55); border: none; color: var(--ink); text-align: center; padding: 24px; }
+.launch .orb-mini { width: 150px; height: 150px; filter: blur(4px); }
+.launch h2 { margin: 6px 0 0; font-size: 26px; }
+.launch p { margin: 0; color: var(--soft); }
 
 @media (prefers-reduced-motion: reduce) { .aurora i, .orb-mini { animation: none; } }

@@ -61,7 +61,7 @@
   <div class="stage">
     <div id="status" class="status">Tap to talk</div>
     <button id="orbBtn" class="orbbtn" aria-label="Talk to FRIDAY">
-      <canvas id="orb" width="320" height="320"></canvas>
+      <canvas id="orb" width="240" height="240"></canvas>
     </button>
   </div>
 
@@ -72,6 +72,13 @@
     </button>
   </form>
 </main>
+
+<!-- Opened by "Hey Siri, FRIDAY" / "Hey Google, open FRIDAY" (link ends in ?talk) -->
+<button id="launch" class="launch hidden" aria-label="Tap anywhere to talk to FRIDAY">
+  <span class="orb-mini" aria-hidden="true"></span>
+  <h2><span class="grad">I'm here.</span></h2>
+  <p>Tap anywhere and talk.</p>
+</button>
 
 <div id="scrim" class="scrim hidden"></div>
 <section id="menu" class="drawer glass hidden">
@@ -84,6 +91,10 @@
       <option value="Leda">Leda — youthful</option>
       <option value="Zephyr">Zephyr — light</option>
     </select>
+  </label>
+  <label id="handsRow" class="setrow toggle">
+    <span>Hands-free <b>“Hey FRIDAY”</b><br><small>Listens for her name while the app is open on screen, using your browser's speech recognition</small></span>
+    <input id="handsChk" type="checkbox">
   </label>
   <button id="clearChat" class="btn">Clear conversation</button>
   <button id="forgetKey" class="btn danger">Remove my API key from this phone</button>
