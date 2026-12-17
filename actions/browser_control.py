@@ -511,7 +511,7 @@ _BROWSER_EXES = ("chrome", "msedge", "firefox", "brave", "opera", "opera_gx",
                  "launcher", "vivaldi", "arc", "iexplore")
 
 
-def _confirm_by_title(url: str, wait: float = 8.0) -> str:
+def _confirm_by_title(url: str, wait: float = 4.0) -> str:
     """After handing an address to the user's browser: wait for a browser
     window whose title names the site ("youtube.com" -> "YouTube"). Returns
     that window's title, or "" if none appeared. A title is what the page set
@@ -533,7 +533,7 @@ def _confirm_by_title(url: str, wait: float = 8.0) -> str:
         return ""
     deadline = _t.monotonic() + wait
     while _t.monotonic() < deadline:
-        _t.sleep(0.7)
+        _t.sleep(0.4)
         try:
             from core import screenview
             for _pid, exe, title in screenview.front_windows(30):

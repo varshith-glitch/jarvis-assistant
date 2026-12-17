@@ -185,12 +185,71 @@ def _front_app_name() -> str:
     return ""
 
 
-def _focus_target() -> None:
-    """Keystrokes go to the window in front - and right after the user spoke
-    to the assistant, that is the assistant. Bring the app they were using
-    (the browser, WhatsApp...) forward first. Never types into the HUD."""
+_TARGET = {"hwnd": 0, "t": 0.0}      # the window the current task is working in
+_TARGET_TTL = 180.0                    # seconds a remembered window stays the target
+
+
+def forget_target() -> None:
+    """Another app was opened or switched to - stop steering keys to the old one."""
+    _TARGET["hwnd"], _TARGET["t"] = 0, 0.0
+
+
+def _fg_hwnd() -> int:
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def _remember_target() -> None:
+    """Remember the window in front as the one this task works in - unless it
+    is the assistant's own."""
     try:
         from core import screenact
+        if screenact._self_has_keyboard():
+            return
+        h = _fg_hwnd()
+        if h:
+            _TARGET["hwnd"], _TARGET["t"] = h, time.monotonic()
+    except Exception:
+        pass
+
+
+def _bring_forward(hwnd: int) -> bool:
+    """Put a window in front (restoring it if minimised). Windows only."""
+    try:
+        import ctypes
+        if not ctypes.windll.user32.IsWindow(hwnd):
+            return False
+        from core import appidentity
+        # Through the foreground lock (AttachThreadInput, then an Alt tap):
+        # a plain SetForegroundWindow from a background process is refused.
+        for _ in range(2):
+            appidentity.raise_hwnd(hwnd)
+            time.sleep(0.3)
+            if _fg_hwnd() == hwnd:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _focus_target() -> None:
+    """Keystrokes go to the window in front. Make that the window this task
+    is working in: the one Jarvis last clicked into (WhatsApp, the browser),
+    if that was recent - otherwise, if the assistant's own window has the
+    keyboard, the app the user was using. Never types into the HUD.
+
+    Measured before this existed: after clicking into WhatsApp Web, Jarvis
+    stepped aside to "the window behind it" - which was another app - and
+    typed the message and pressed Enter there."""
+    try:
+        from core import screenact
+        h = _TARGET["hwnd"]
+        if h and time.monotonic() - _TARGET["t"] < _TARGET_TTL and _fg_hwnd() != h:
+            if _bring_forward(h):
+                return
         if screenact._self_has_keyboard():
             screenact.step_aside()
             time.sleep(0.45)
@@ -208,12 +267,11 @@ def _type(text: str, clear_first: bool = False, description: str = "") -> str:
     if not text:
         return outcome.failed("type", "no text was given to type")
     if description:
-        coords = _screen_find(description)            # steps aside itself
-        if not coords:
+        ok, _how = _locate_and_click(description)
+        if not ok:
             return outcome.failed("type", f"could not find '{description}' on screen",
                                   target=description)
-        _click(x=coords[0], y=coords[1])
-        time.sleep(0.35)
+        time.sleep(0.2)
     else:
         _focus_target()
     if clear_first:
@@ -299,22 +357,66 @@ def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
     return f"Dragged ({x1},{y1}) → ({x2},{y2})"
 
 
-def _clipboard_get() -> str:
-    if _require_pyperclip():
-        return pyperclip.paste()
-    _hotkey("ctrl", "c")
-    time.sleep(0.2)
-    return "(copied — pyperclip unavailable for read)"
+def _clipboard_get(text: str = "") -> str:
+    """COPY. With `text`: put exactly that on the clipboard (a link, a number
+    Jarvis can see on screen). Without: copy what is selected in the app in
+    front (Ctrl+C) and report what the clipboard now holds.
 
-
-def _clipboard_paste(text: str) -> str:
-    if not text:
-        return _keys("ctrl+v")            # paste what is already on the clipboard
-    if _require_pyperclip():
+    This used to only READ the clipboard - so "copy the link from the chat"
+    copied nothing, and every paste that followed pasted old contents."""
+    from core import outcome
+    if not _require_pyperclip():
+        return outcome.failed("copy", "the clipboard is not available (pip install pyperclip)")
+    if text:
         pyperclip.copy(text)
         time.sleep(0.1)
-        return _keys("command+v" if _get_os() == "mac" else "ctrl+v")
-    return "pyperclip not available"
+        ok = pyperclip.paste() == text
+        shown = text if len(text) <= 80 else text[:80] + "..."
+        return (outcome.done("copy", copied=shown, verified=True) if ok
+                else outcome.failed("copy", "the clipboard did not take the text"))
+    before = pyperclip.paste()
+    marker = "⁣" + str(time.monotonic_ns())
+    pyperclip.copy(marker)
+    _keys("ctrl+c")
+    time.sleep(0.3)
+    got = pyperclip.paste()
+    if got == marker:
+        pyperclip.copy(before)
+        return outcome.failed("copy", "nothing was selected to copy - give the exact "
+                              "text to copy in 'text' instead")
+    shown = got if len(got) <= 80 else got[:80] + "..."
+    return outcome.done("copy", copied=shown, verified=True)
+
+
+def _clipboard_paste(text: str = "", description: str = "") -> str:
+    """PASTE into the app in front - or into `description`, clicked first.
+    With `text`, that text is put on the clipboard first."""
+    from core import outcome
+    if text and _require_pyperclip():
+        pyperclip.copy(text)
+        time.sleep(0.1)
+    if description:
+        ok, _how = _locate_and_click(description)
+        if not ok:
+            return outcome.failed("paste", f"could not find '{description}' on screen")
+        time.sleep(0.2)
+    res = _keys("command+v" if _get_os() == "mac" else "ctrl+v")
+    if not res.startswith("status=done"):
+        return res
+    want = text or (pyperclip.paste() if _require_pyperclip() else "")
+    try:
+        from core import screenact
+        if want and len(want) <= 300 and "\n" not in want:
+            got = screenact.field_text()
+            if got is not None:
+                if screenact.text_landed(want, got):
+                    return outcome.done("paste", pasted=want[:80], app=_front_app_name(), verified=True)
+                return outcome.unverified("paste", "Ctrl+V was pressed but the field does not "
+                                          "show the text - the cursor may be in the wrong box",
+                                          app=_front_app_name())
+    except Exception:
+        pass
+    return outcome.done("paste", pasted=(want or "clipboard")[:80], app=_front_app_name())
 
 
 def _screenshot(save_path: str | None = None) -> str:
@@ -548,7 +650,116 @@ def _app_has_visible_window(process_name: str, wait: float = 3.0) -> bool:
         _t.sleep(0.5)
 
 
-def _screen_find(description: str) -> tuple[int, int] | None:
+_GENERIC = {
+    "the", "a", "an", "chat", "chats", "named", "called", "titled", "with", "button",
+    "link", "tab", "icon", "item", "in", "on", "of", "at", "to", "for", "list",
+    "whatsapp", "browser", "page", "window", "screen", "conversation", "contact",
+    "profile", "group", "option", "menu", "entry", "click", "open", "left",
+    "right", "top", "bottom", "panel", "sidebar", "app", "application",
+    "folder", "file", "files", "document", "video", "song", "photo", "image",
+    "picture", "post", "result", "first", "row", "card", "thread", "label",
+}
+# What people say -> what the control is called in the app's own labels.
+_SYNONYMS = {
+    "message box": ["Type a message", "Message", "Write a message", "Send a message"],
+    "message field": ["Type a message", "Message"],
+    "search box": ["Search", "Search or start a new chat", "Search input textbox"],
+    "search bar": ["Search", "Search or start a new chat"],
+    "address bar": ["Address and search bar", "Search or enter address", "Address bar"],
+    "send button": ["Send"],
+}
+
+
+def _fast_candidates(description: str) -> list[str]:
+    d = (description or "").strip()
+    out: list[str] = []
+    low = d.lower()
+    for phrase, names in _SYNONYMS.items():
+        if phrase in low:
+            out.extend(names)
+    out.extend(re.findall(r"['\"“”‘’]([^'\"“”‘’]{2,})['\"“”‘’]", d))
+    words = [w for w in re.split(r"\s+", d) if w and w.lower().strip(".,:;!?") not in _GENERIC]
+    phrase = " ".join(words).strip(" .,:;!?\"'")
+    if len(phrase) >= 2:
+        out.append(phrase)
+    seen, uniq = set(), []
+    for c in out:
+        if c.lower() not in seen:
+            seen.add(c.lower()); uniq.append(c)
+    return uniq
+
+
+def _fast_element(description: str):
+    """The control the description names, read from the app's accessibility
+    tree - no screenshot, no model, a fraction of a second. None when there
+    is no confident match (then the vision model is asked instead).
+
+    Measured before: every 'click the chat named X' took 4.1-4.5 s, almost all
+    of it the vision model thinking; the tree answers in ~0.3 s."""
+    try:
+        from core import screenview
+        cands = _fast_candidates(description)
+        if not cands:
+            return None
+        view = screenview.look(budget_s=1.0, allow_ocr=False)
+        if getattr(view, "degraded", False) or not view.elements:
+            return None
+        sw, sh = pyautogui.size() if _PYAUTOGUI_OK() else (1920, 1080)
+        for key in cands:
+            want = screenview.fold(key)
+            if len(want) < 2:
+                continue
+            for el in view.find(key, limit=6):
+                name = screenview.fold(el.name or "")
+                if not name or not el.enabled:
+                    continue
+                if not (name == want or name.startswith(want) or
+                        (want in name and len(want) >= 3 and len(want) / max(1, len(name)) >= 0.25)):
+                    continue                       # only real, specific matches
+                if el.width <= 0 or el.height <= 0 or el.area > 0.4 * sw * sh:
+                    continue
+                return el
+    except Exception as e:
+        print(f"[ComputerControl] fast find: {e}")
+    return None
+
+
+def _PYAUTOGUI_OK() -> bool:
+    try:
+        _require_pyautogui()
+        return True
+    except Exception:
+        return False
+
+
+def _locate_and_click(description: str) -> tuple[bool, str]:
+    """Click what `description` names: fast path through the accessibility
+    tree, the vision model only when that has no confident answer.
+    -> (clicked, how)."""
+    _focus_target()
+    t0 = time.monotonic()
+    el = _fast_element(description)
+    if el is not None:
+        try:
+            from core import screenact
+            act = screenact.click(el)
+            if act.ok:
+                time.sleep(0.2)
+                _remember_target()
+                return True, f"'{el.name[:60]}' from the app's control list ({time.monotonic() - t0:.1f}s)"
+        except Exception as e:
+            print(f"[ComputerControl] fast click: {e}")
+    coords = _screen_find(description, _focused=True)
+    if not coords:
+        return False, ""
+    time.sleep(0.15)
+    _click(x=coords[0], y=coords[1])
+    time.sleep(0.25)
+    _remember_target()
+    return True, f"at {coords} by looking at the screen ({time.monotonic() - t0:.1f}s)"
+
+
+def _screen_find(description: str, _focused: bool = False) -> tuple[int, int] | None:
     api_key = _get_api_key()
     if not api_key:
         print("[ComputerControl] ⚠️ No API key for screen_find")
@@ -559,18 +770,18 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         from google.genai import types as gtypes
 
         _require_pyautogui()
-        # The assistant's own window is usually in front (the user just spoke
-        # to it) and hides the app the user means - bring that app forward.
-        try:
-            from core import screenact
-            if screenact.step_aside():
-                time.sleep(0.4)
-        except Exception as e:
-            print(f"[ComputerControl] step_aside failed: {e}")
+        # The window this task works in (or the user's app, not the HUD) must
+        # be the one in the picture.
+        if not _focused:
+            _focus_target()
         w, h  = pyautogui.size()
         img   = pyautogui.screenshot()
+        # A 1280-wide JPEG: the answer is a 0-1000 box, so resolution costs
+        # nothing in accuracy, and the upload is about half the size.
+        small = img.copy()
+        small.thumbnail((1280, 1280))
         buf   = io.BytesIO()
-        img.save(buf, format="PNG")
+        small.convert("RGB").save(buf, format="JPEG", quality=80)
         image_bytes = buf.getvalue()
 
         # Gemini locates things reliably as a box normalised to 0-1000
@@ -584,7 +795,7 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
         from core import gemini
         response = gemini.call(
-            [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
+            [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"), prompt],
             tier=gemini.SMART, timeout_ms=30_000,
         )
         if response is None:
@@ -713,10 +924,11 @@ def computer_control(
             )
 
         if action == "copy":
-            return _clipboard_get()
+            return _clipboard_get(params.get("text", "") or "")
 
         if action == "paste":
-            return _clipboard_paste(params.get("text", ""))
+            return _clipboard_paste(params.get("text", "") or "",
+                                    params.get("description", "") or "")
 
         if action == "screenshot":
             return _screenshot(params.get("path"))
@@ -726,13 +938,14 @@ def computer_control(
             return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
 
         if action == "screen_click":
-            desc   = params.get("description", "")
-            coords = _screen_find(desc)
-            if coords:
-                time.sleep(0.2)
-                _click(x=coords[0], y=coords[1])
-                return f"Clicked '{desc}' at {coords}"
-            return f"Element not found on screen: '{desc}'"
+            from core import outcome
+            desc = params.get("description", "")
+            ok, how = _locate_and_click(desc)          # typing/pasting next goes HERE
+            if ok:
+                return outcome.done("screen_click", clicked=desc, how=how,
+                                    app=_front_app_name())
+            return outcome.failed("screen_click", f"'{desc}' was not found on screen - "
+                                  "call screen_process to look, then describe it better")
 
         if action == "wait":
             secs = float(params.get("seconds", 1.0))
@@ -818,7 +1031,14 @@ TOOL = {
         "user's browser = open_app the browser, press 'ctrl+l', type the query, "
         "press 'enter'. WhatsApp message = open_app WhatsApp, screen_click the "
         "chat (e.g. 'the chat named Classmates'), type the message with "
-        "description 'the message box', press 'enter'. If a click says not "
+        "description 'the message box', press 'enter'. "
+        "COPY/PASTE: to copy something you can SEE on screen (a link, a code, "
+        "a number) use action='copy' with 'text' = that exact text - it goes "
+        "on the clipboard. action='copy' with no text copies the user's "
+        "current selection. action='paste' with 'description' (e.g. 'the "
+        "message box') clicks that box and pastes; add 'text' to paste that "
+        "text directly. After clicking into an app, typing, pasting and keys "
+        "keep going to THAT window. If a click says not "
         "found, call screen_process to look, then try a better description. "
         "The assistant's own window is moved aside automatically. "
         "Read the status the tool returns: 'done' means it was confirmed, "

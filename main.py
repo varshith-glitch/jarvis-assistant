@@ -2267,6 +2267,15 @@ class JarvisLive:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
                             print(f"[JARVIS] 📞 {fc.name}")
+                            # Opening or switching to an app moves the work
+                            # there: stop steering keystrokes to the window a
+                            # previous step clicked into.
+                            if fc.name in ("open_app", "window_control", "browser_control"):
+                                try:
+                                    from actions.computer_control import forget_target
+                                    forget_target()
+                                except Exception:
+                                    pass
                             fr = await self._execute_tool(fc)
                             fn_responses.append(fr)
                         await self.session.send_tool_response(
