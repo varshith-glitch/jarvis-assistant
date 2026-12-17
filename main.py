@@ -43,8 +43,37 @@ if _sys.stdout is None or _sys.stderr is None:
         if _logp.exists() and _logp.stat().st_size > 5_000_000:
             _logp.replace(_logp.with_suffix(".old.log"))
         _lf = open(_logp, "a", encoding="utf-8", errors="replace", buffering=1)
-        _sys.stdout = _sys.stdout or _lf
-        _sys.stderr = _sys.stderr or _lf
+
+        class _Stamped:
+            """Every line starts with the time: 'it did not answer after
+            boot' can then be matched to the boot."""
+            def __init__(self, f):
+                self._f, self._bol = f, True
+            def write(self, s):
+                import time as _t
+                out = []
+                for part in str(s).splitlines(True):
+                    if self._bol:
+                        out.append(_t.strftime("%H:%M:%S "))
+                    out.append(part)
+                    self._bol = part.endswith("\n")
+                self._f.write("".join(out))
+                return len(s)
+            def flush(self):
+                self._f.flush()
+            def __getattr__(self, name):
+                return getattr(self._f, name)
+
+        _st = _Stamped(_lf)
+        _sys.stdout = _sys.stdout or _st
+        _sys.stderr = _sys.stderr or _st
+        try:
+            import ctypes as _ct, time as _t0
+            _up = _ct.windll.kernel32.GetTickCount64() / 1000
+            print(f"===== JARVIS START {_t0.strftime('%Y-%m-%d %H:%M:%S')} "
+                  f"(PC up {_up/60:.1f} min) args={_sys.argv[1:]}")
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -2917,6 +2946,28 @@ class JarvisLive:
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
 
+        # Started at login, Wi-Fi is often still joining. Connecting then
+        # fails, and every failure used to push the next try further away -
+        # while "Hey Jarvis" cannot be heard until a connection exists. So
+        # wait for the network first (up to 90 s, checking every 2 s).
+        def _net_up() -> bool:
+            import socket
+            try:
+                socket.getaddrinfo("generativelanguage.googleapis.com", 443)
+                with socket.create_connection(("generativelanguage.googleapis.com", 443), timeout=3):
+                    return True
+            except OSError:
+                return False
+        t_wait = time.monotonic()
+        while not await asyncio.to_thread(_net_up):
+            if time.monotonic() - t_wait > 90:
+                break
+            if time.monotonic() - t_wait < 3:
+                print("[JARVIS] Waiting for the internet before connecting...")
+            await asyncio.sleep(2)
+        if time.monotonic() - t_wait > 1:
+            print(f"[JARVIS] Internet ready after {time.monotonic() - t_wait:.0f}s")
+
         # ── Wire the shared core services to the interface ───────────────────
         # The confirmation gate is useless without a way to ask, and a memory
         # trim is invisible without a way to say so. Both are bound once here
@@ -3224,7 +3275,11 @@ class JarvisLive:
                     "ConnectionRefusedError", "OSError", "Cannot connect",
                 ))
                 if is_net_err:
-                    _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
+                    # Capped low: while disconnected the wake word is not
+                    # listening either. Doubling to 60 s meant that after a
+                    # fresh boot (Wi-Fi still joining) "Hey Jarvis" stayed
+                    # deaf for a minute or more after the network was back.
+                    _conn_backoff = min(getattr(self, "_conn_backoff", 2) * 2, 5)
                     self._conn_backoff = _conn_backoff
                     self.ui.write_log(
                         f"NET: Connection failed — retrying in {_conn_backoff}s. "
