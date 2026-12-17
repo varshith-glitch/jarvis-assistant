@@ -1,6 +1,6 @@
 // Offline shell cache so the app opens instantly from the home screen.
 // Only this app's own files are cached; nothing from Google is.
-const CACHE = 'jarvis-v1';
+const CACHE = 'friday-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'mic-worklet.js',
                'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 

@@ -18,12 +18,14 @@
 no API key, no memories, no logs. Everything personal is created
 on *your* PC and is never uploaded.
 
-## 📱 On your phone (Android & iPhone)
+## 📱 FRIDAY — the phone edition (Android & iPhone)
 
 Open **<https://varshith-glitch.github.io/jarvis-assistant/>** in Chrome (Android) or
 Safari (iPhone), paste your Gemini key, then **Add to Home screen**.
 
-* Tap the glowing arc and talk; Jarvis answers out loud. Or type.
+* **FRIDAY** is Jarvis's sister for phones: a female voice (Kore, Aoede, Leda or Zephyr),
+  a glassmorphism design and a living colour orb that moves with your voice and hers.
+* Tap the orb and talk; FRIDAY answers out loud. Or type, or tap a suggestion.
 * Searches Google for current answers (news, weather, scores).
 * **Safe by design:** no APK, no app store install — it runs inside the browser's
   sandbox. It can only talk to Google's Gemini service (a security policy blocks every

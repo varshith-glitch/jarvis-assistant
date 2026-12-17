@@ -2,66 +2,94 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- Security: this page may load code only from itself and may talk to ONE
      address: Google's Gemini service. Nothing else can be contacted. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src wss://generativelanguage.googleapis.com; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#03101a">
+<meta name="theme-color" content="#0b0a1a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>Jarvis</title>
+<meta name="apple-mobile-web-app-title" content="FRIDAY">
+<title>FRIDAY</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <div class="brand"><span class="dot"></span>JARVIS</div>
-  <button id="menuBtn" class="icon" aria-label="Settings">&#9881;</button>
+<!-- Slowly drifting colour light behind the glass -->
+<div class="aurora" aria-hidden="true"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div>
+
+<header class="topbar glass">
+  <div class="brand"><span class="spark"></span>FRIDAY</div>
+  <button id="menuBtn" class="iconbtn" aria-label="Settings">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Zm7.4-2.4.1-1.1-.1-1.1 2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.9-1.1L14.7 3h-4l-.4 2.7c-.7.3-1.3.6-1.9 1.1l-2.5-1-2 3.5 2.1 1.6-.1 1.1.1 1.1-2.1 1.6 2 3.5 2.5-1c.6.5 1.2.8 1.9 1.1l.4 2.7h4l.4-2.7c.7-.3 1.3-.6 1.9-1.1l2.5 1 2-3.5-2.1-1.6Z"/></svg>
+  </button>
 </header>
 
 <!-- First run: the user's own key, kept on this phone only -->
-<section id="setup" class="card hidden">
-  <h2>Welcome</h2>
-  <p>Jarvis runs on Google's free Gemini AI, with <b>your own key</b>.</p>
-  <ol>
+<section id="setup" class="sheet glass hidden">
+  <div class="orb-mini" aria-hidden="true"></div>
+  <h1>Meet FRIDAY</h1>
+  <p class="lead">Your voice assistant, powered by Google's free Gemini AI and <b>your own key</b>.</p>
+  <ol class="steps">
     <li>Open <b>aistudio.google.com/apikey</b> and sign in with Google.</li>
-    <li>Tap <b>Create API key</b> and copy it.</li>
-    <li>Paste it here.</li>
+    <li>Tap <b>Create API key</b>, then copy it.</li>
+    <li>Paste it below.</li>
   </ol>
-  <input id="keyInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your Gemini API key">
-  <button id="saveKey" class="primary">Save &amp; start</button>
-  <p class="small">Your key is stored only on this phone and is sent only to Google. This app has no server and no tracking.</p>
+  <p id="setupErr" class="err hidden"></p>
+  <input id="keyInput" class="field" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your Gemini API key">
+  <button id="saveKey" class="btn primary">Get started</button>
+  <p class="fine">Your key stays on this phone and is sent only to Google. No server, no tracking.</p>
 </section>
 
 <main id="mainView" class="hidden">
-  <div id="state" class="state">TAP TO TALK</div>
-  <button id="core" class="core" aria-label="Talk to Jarvis">
-    <span class="ring r1"></span><span class="ring r2"></span><span class="ring r3"></span>
-    <span class="heart"></span>
-  </button>
+  <div id="hello" class="hello">
+    <h1><span class="grad">Hi, I'm FRIDAY</span></h1>
+    <p>Tap the orb and talk to me, or pick one:</p>
+    <div class="chips">
+      <button class="chip glass">What's the weather today?</button>
+      <button class="chip glass">Today's top news</button>
+      <button class="chip glass">Plan my day</button>
+      <button class="chip glass">Tell me something fun</button>
+    </div>
+  </div>
+
   <div id="log" class="log" aria-live="polite"></div>
-  <form id="textForm" class="textrow">
-    <input id="textIn" type="text" autocomplete="off" placeholder="Or type a message…">
-    <button class="send" aria-label="Send">&#10148;</button>
+
+  <div class="stage">
+    <div id="status" class="status">Tap to talk</div>
+    <button id="orbBtn" class="orbbtn" aria-label="Talk to FRIDAY">
+      <canvas id="orb" width="320" height="320"></canvas>
+    </button>
+  </div>
+
+  <form id="textForm" class="dock glass">
+    <input id="textIn" class="dockin" type="text" autocomplete="off" enterkeyhint="send" placeholder="Ask FRIDAY…">
+    <button class="sendbtn" aria-label="Send">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6l-.1 6.5L15 12 3.3 13.9z"/></svg>
+    </button>
   </form>
 </main>
 
-<section id="menu" class="card hidden">
+<div id="scrim" class="scrim hidden"></div>
+<section id="menu" class="drawer glass hidden">
+  <div class="grab"></div>
   <h2>Settings</h2>
-  <label class="row">Voice
-    <select id="voiceSel">
-      <option>Charon</option><option>Puck</option><option>Kore</option>
-      <option>Fenrir</option><option>Aoede</option><option>Orus</option>
+  <label class="setrow">Voice
+    <select id="voiceSel" class="field">
+      <option value="Kore">Kore — warm</option>
+      <option value="Aoede">Aoede — bright</option>
+      <option value="Leda">Leda — youthful</option>
+      <option value="Zephyr">Zephyr — light</option>
     </select>
   </label>
-  <button id="clearChat">Clear conversation</button>
-  <button id="forgetKey" class="danger">Remove my API key from this phone</button>
-  <p class="small">Install: open the browser menu and choose <b>Add to Home screen</b>.</p>
-  <p class="small">Based on MARK LVIII by FatihMakes (CC BY-NC 4.0). Not for sale.</p>
-  <button id="closeMenu" class="primary">Done</button>
+  <button id="clearChat" class="btn">Clear conversation</button>
+  <button id="forgetKey" class="btn danger">Remove my API key from this phone</button>
+  <p class="fine">Install: browser menu → <b>Add to Home screen</b>.</p>
+  <p class="fine">Based on MARK LVIII by FatihMakes (CC BY-NC 4.0). Not for sale.</p>
+  <button id="closeMenu" class="btn primary">Done</button>
 </section>
 
 <script src="app.js"></script>

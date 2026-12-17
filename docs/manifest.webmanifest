@@ -1,13 +1,13 @@
 {
-  "name": "Jarvis",
-  "short_name": "Jarvis",
-  "description": "Voice assistant on Gemini - talk, ask, search.",
+  "name": "FRIDAY",
+  "short_name": "FRIDAY",
+  "description": "FRIDAY - your voice assistant on Gemini. Talk, ask, search.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#03101a",
-  "theme_color": "#03101a",
+  "background_color": "#0b0a1a",
+  "theme_color": "#0b0a1a",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
