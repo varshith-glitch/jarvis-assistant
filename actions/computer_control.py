@@ -173,28 +173,75 @@ def _user_profile() -> dict:
         pass
     return {}
 
-def _type(text: str, interval: float = 0.03) -> str:
-    _require_pyautogui()
-    time.sleep(0.3)
-    pyautogui.typewrite(text, interval=interval)
-    return f"Typed: {text[:60]}{'…' if len(text) > 60 else ''}"
+def _front_app_name() -> str:
+    """The process name of the window that has the keyboard, e.g. 'brave'."""
+    try:
+        from core import screenview
+        wins = screenview.front_windows(1)
+        if wins:
+            return (wins[0][1] or "").rsplit("\\", 1)[-1].removesuffix(".exe")
+    except Exception:
+        pass
+    return ""
 
 
-def _smart_type(text: str, clear_first: bool = True) -> str:
-    _require_pyautogui()
+def _focus_target() -> None:
+    """Keystrokes go to the window in front - and right after the user spoke
+    to the assistant, that is the assistant. Bring the app they were using
+    (the browser, WhatsApp...) forward first. Never types into the HUD."""
+    try:
+        from core import screenact
+        if screenact._self_has_keyboard():
+            screenact.step_aside()
+            time.sleep(0.45)
+    except Exception as e:
+        print(f"[ComputerControl] focus: {e}")
+
+
+def _type(text: str, clear_first: bool = False, description: str = "") -> str:
+    """Type into the focused field (or into `description`, clicked first) in
+    ANY language: characters are sent as Unicode, not as US-keyboard keys -
+    the old pyautogui.typewrite silently dropped Telugu, Hindi, emoji and
+    accented letters, and typed wrong symbols on non-US layouts."""
+    from core import screenact, outcome
+    text = str(text or "")
+    if not text:
+        return outcome.failed("type", "no text was given to type")
+    if description:
+        coords = _screen_find(description)            # steps aside itself
+        if not coords:
+            return outcome.failed("type", f"could not find '{description}' on screen",
+                                  target=description)
+        _click(x=coords[0], y=coords[1])
+        time.sleep(0.35)
+    else:
+        _focus_target()
     if clear_first:
-        _clear_field()
-        time.sleep(0.1)
+        screenact.press("ctrl+a")
+        screenact.press("delete")
+    act = screenact.type_text(text)
+    app = _front_app_name()
+    shown = text if len(text) <= 60 else text[:60] + "..."
+    if not act.ok:
+        return outcome.failed("type", act.error or "the text could not be typed", app=app)
+    # Read the field back where that is safe (single-line, short text) - the
+    # keyboard saying "sent" is not the field saying "got it".
+    if len(text) <= 200 and "\n" not in text:
+        try:
+            got = screenact.field_text()
+            if got is not None:
+                if screenact.text_landed(text, got):
+                    return outcome.done("type", typed=shown, app=app, verified=True)
+                return outcome.unverified("type", "the keystrokes were sent but the "
+                                          "field does not show the text - the wrong "
+                                          "box may have had the cursor", app=app)
+        except Exception:
+            pass
+    return outcome.done("type", typed=shown, app=app, delivered=True)
 
-    if len(text) > 20 and _require_pyperclip():
-        pyperclip.copy(text)
-        time.sleep(0.1)
-        paste_key = "command" if _get_os() == "mac" else "ctrl"
-        pyautogui.hotkey(paste_key, "v")
-        return f"Smart-typed (clipboard): {text[:60]}{'…' if len(text) > 60 else ''}"
 
-    pyautogui.typewrite(text, interval=0.04)
-    return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
+def _smart_type(text: str, clear_first: bool = False, description: str = "") -> str:
+    return _type(text, clear_first=clear_first, description=description)
 
 
 def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
@@ -206,16 +253,25 @@ def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
     return f"Clicked at current position [{button}]"
 
 
+def _keys(keys: str, presses: int = 1) -> str:
+    """A key or chord ("enter", "ctrl+t", "alt+tab") to the app the user is
+    using - never to the assistant's own window."""
+    from core import screenact, outcome
+    _focus_target()
+    act = screenact.press(keys, presses=presses)
+    app = _front_app_name()
+    if not act.ok:
+        return outcome.failed("press", act.error or "the key could not be pressed",
+                              keys=keys, app=app)
+    return outcome.done("press", keys=act.target or keys, app=app)
+
+
 def _hotkey(*keys) -> str:
-    _require_pyautogui()
-    pyautogui.hotkey(*keys)
-    return f"Hotkey: {'+'.join(keys)}"
+    return _keys("+".join(k for k in keys if k))
 
 
-def _press(key: str) -> str:
-    _require_pyautogui()
-    pyautogui.press(key)
-    return f"Pressed: {key}"
+def _press(key: str, presses: int = 1) -> str:
+    return _keys(key, presses)
 
 
 def _scroll(direction: str = "down", amount: int = 3) -> str:
@@ -252,13 +308,12 @@ def _clipboard_get() -> str:
 
 
 def _clipboard_paste(text: str) -> str:
+    if not text:
+        return _keys("ctrl+v")            # paste what is already on the clipboard
     if _require_pyperclip():
         pyperclip.copy(text)
         time.sleep(0.1)
-        _require_pyautogui()
-        paste_key = "command" if _get_os() == "mac" else "ctrl"
-        pyautogui.hotkey(paste_key, "v")
-        return f"Pasted: {text[:60]}{'…' if len(text) > 60 else ''}"
+        return _keys("command+v" if _get_os() == "mac" else "ctrl+v")
     return "pyperclip not available"
 
 
@@ -617,13 +672,11 @@ def computer_control(
 
     try:
 
-        if action == "type":
-            return _type(params.get("text", ""))
-
-        if action == "smart_type":
-            return _smart_type(
+        if action in ("type", "smart_type", "type_text", "write", "enter_text"):
+            return _type(
                 params.get("text", ""),
-                clear_first=params.get("clear_first", True),
+                clear_first=bool(params.get("clear_first", False)),
+                description=params.get("description", "") or "",
             )
 
         if action in ("click", "left_click"):
@@ -649,8 +702,9 @@ def computer_control(
             keys = [k.strip() for k in raw.split("+")] if isinstance(raw, str) else raw
             return _hotkey(*keys)
 
-        if action == "press":
-            return _press(params.get("key", "enter"))
+        if action in ("press", "key", "press_key"):
+            return _press(params.get("key") or params.get("keys") or "enter",
+                          int(params.get("presses", 1) or 1))
 
         if action == "scroll":
             return _scroll(
@@ -751,15 +805,22 @@ TOOL = {
         "('close Jarvis') use hide_jarvis, not this tool. "
         "To OPEN an application use the open_app tool instead. "
         "THIS IS THE TOOL FOR ACTING ON WHAT IS ON THE USER'S REAL SCREEN: any "
-        "desktop app (WhatsApp, Settings, File Explorer, Spotify, games) or a "
-        "browser window the user already has open. To click something there, "
-        "use action='screen_click' with 'description' = what it looks like or "
-        "says on screen (e.g. 'the chat named Classmates in the WhatsApp chat "
-        "list', 'the message box at the bottom of WhatsApp'); then "
-        "action='type' with 'text' to type into it, and action='press' "
-        "key='enter' to send. Bring the app forward first with open_app or "
-        "action='focus_window'. If screen_click says not found, call "
-        "screen_process to look, then try again with a better description. "
+        "desktop app (WhatsApp, Settings, File Explorer, Spotify, Word, games) "
+        "and the user's OWN browser (Chrome, Brave, Edge...) - ALL typing, "
+        "clicking and key presses on the PC go through this tool. "
+        "TYPE: action='type' with 'text' (any language) types into the app in "
+        "front; add 'description' (e.g. 'the message box at the bottom of "
+        "WhatsApp', 'the browser address bar', 'the search box') to click that "
+        "field first. KEYS: action='press' with 'key' ('enter', 'tab', 'esc', "
+        "'ctrl+t' for a new tab, 'ctrl+l' for the address bar, 'ctrl+w', "
+        "'alt+tab'). CLICK: action='screen_click' with 'description' = what it "
+        "looks like or says on screen. Typical flows: search the web in the "
+        "user's browser = open_app the browser, press 'ctrl+l', type the query, "
+        "press 'enter'. WhatsApp message = open_app WhatsApp, screen_click the "
+        "chat (e.g. 'the chat named Classmates'), type the message with "
+        "description 'the message box', press 'enter'. If a click says not "
+        "found, call screen_process to look, then try a better description. "
+        "The assistant's own window is moved aside automatically. "
         "Read the status the tool returns: 'done' means it was confirmed, "
         "'unverified' means it was requested and could NOT be confirmed - say "
         "so rather than claiming success - and 'ask' means nothing was done "
@@ -831,7 +892,7 @@ TOOL = {
             },
             "description": {
                 "type": "STRING",
-                "description": "Element description for screen_find/screen_click"
+                "description": "What to click (screen_click/screen_find), or for type: the field to click before typing"
             },
             "type": {
                 "type": "STRING",

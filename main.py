@@ -668,6 +668,8 @@ class JarvisLive:
         self._ptt                  = None    # core.hotkey.PushToTalk
         self._out_level            = 0.0     # level of the audio being played right now
         self._echo                 = EchoGuard()
+        self._barge_buf: list      = []      # mic blocks that sound like the user while JARVIS talks
+        self._barge_miss           = 0       # quiet blocks inside that evidence (gaps between words)
         # `stream.write()` returns when the buffer accepts the audio, not when the
         # speaker has finished with it, so sound is still in the room after the
         # speaking flag drops. Streaming the microphone during that gap is how an
@@ -1987,14 +1989,36 @@ class JarvisLive:
                 # wake phrase, so echo cannot trigger it - saying "Hey Jarvis"
                 # (or "Jarvis, stop") cuts the answer off and opens the mic.
                 # (The detector was already fed above.)
-                # Nothing is streamed while JARVIS talks.
                 #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
+                # Talking over JARVIS: EchoGuard tells the user's voice apart
+                # from our own echo, block by block. After `required_blocks` in
+                # a row (~0.3 s - a cough or a key click is shorter) the answer
+                # is cut off and the mic opens; the blocks that proved it are
+                # forwarded too, so the start of the sentence is not lost.
+                try:
+                    if self._echo.is_user_speech(indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
+                        self._barge_buf.append(indata.tobytes())
+                        self._barge_miss = 0
+                    elif self._barge_buf:
+                        # Speech has tiny gaps between words; one quiet block
+                        # does not end the evidence, two do.
+                        self._barge_miss += 1
+                        self._barge_buf.append(indata.tobytes())
+                        if self._barge_miss >= 2:
+                            self._barge_buf.clear()
+                            self._barge_miss = 0
+                    if len(self._barge_buf) - self._barge_miss >= max(3, self._echo.required_blocks):
+                        held, self._barge_buf = self._barge_buf, []
+                        print(f"[JARVIS] ✋ User spoke over the answer - interrupting")
+                        loop.call_soon_threadsafe(self.interrupt)
+                        if not self.ui.muted and not self._phone_active and \
+                                not (self._ptt_enabled and not self._ptt_held):
+                            for chunk in held:
+                                loop.call_soon_threadsafe(
+                                    self.out_queue.put_nowait,
+                                    {"data": chunk, "mime_type": "audio/pcm"})
+                except Exception:
+                    pass
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────

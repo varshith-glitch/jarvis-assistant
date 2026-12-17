@@ -99,7 +99,11 @@ def band_energies(pcm, sr: int) -> np.ndarray:
     Left unnormalised on purpose: the decision below projects one of these onto
     another, and a projection needs real magnitudes.
     """
-    x = np.asarray(pcm, dtype=np.float32)
+    # Flattened: the microphone delivers (frames, channels). Left 2-D, the
+    # window below broadcast to a frames x frames matrix, the band indexing
+    # raised, and is_user_speech() swallowed it as "not the user" - so the
+    # guard never once recognised a real voice from a real microphone.
+    x = np.asarray(pcm, dtype=np.float32).reshape(-1)
     if x.size < 64:
         return np.zeros(len(_BAND_EDGES) - 1, dtype=np.float32)
     x = x - x.mean()
@@ -131,6 +135,14 @@ class EchoGuard:
         self._floor = 0.10        # typical echo residual here; learned
         self._run = 0             # consecutive blocks called speech
         self._head = 0.13         # near-worst echo residual here; learned
+        # How loud our OWN echo gets at the mic, learned from blocks judged to
+        # be echo. A block far louder than the loudest echo this room has
+        # produced cannot be our echo. Decisive where echo is faint
+        # (headphones, laptop mics with hardware echo cancellation - measured
+        # on one: speaker output reached the mic at a peak of ~40/32768), where
+        # the spectral test below fails: with nothing to subtract, it absorbed
+        # part of the user's own voice and never heard them.
+        self._echo_levels: list[float] = []
 
     # ── diagnostics, for the log and for tests ──────────────────────────────
 
@@ -178,6 +190,20 @@ class EchoGuard:
         self._hist.clear()
         self._last_sim = 0.0
 
+    def _note_echo_level(self, level: float) -> None:
+        self._echo_levels.append(float(level))
+        if len(self._echo_levels) > _FLOOR_WINDOW:
+            del self._echo_levels[:-_FLOOR_WINDOW]
+
+    def _loud_bar(self) -> float | None:
+        """Level above which a block cannot be our echo; None while learning,
+        or when the echo itself is loud (then only the spectra can tell)."""
+        if len(self._echo_levels) < _WARMUP:
+            return None
+        p95 = float(np.percentile(self._echo_levels, 95))
+        bar = max(3.0 * p95, 0.2)
+        return bar if bar < 0.9 else None
+
     # ── the two entry points ────────────────────────────────────────────────
 
     def note_output(self, pcm, sr: int, level: float, when: float | None = None) -> None:
@@ -202,6 +228,7 @@ class EchoGuard:
                 # empty and the first person to speak gets mistaken for
                 # the calibration sample.
                 if self._hist and max(h[2] for h in self._hist) > 0.15:
+                    self._note_echo_level(level)
                     self._residuals.append(0.0)
                     if len(self._residuals) > _FLOOR_WINDOW:
                         del self._residuals[:-_FLOOR_WINDOW]
@@ -212,6 +239,16 @@ class EchoGuard:
                 return False
             if not self._hist:
                 # Nothing playing that we know of — anything audible is theirs.
+                return True
+
+            # Far louder than any echo this room has returned: that is a person.
+            loud_bar = self._loud_bar()
+            if loud_bar is not None and level >= loud_bar:
+                self._run += 1
+                if self._run > _RELEARN_RUN:          # the room changed: relearn
+                    self._echo_levels.clear()
+                    self._run = 0
+                    return False
                 return True
 
             t = time.monotonic() if when is None else when
@@ -268,6 +305,7 @@ class EchoGuard:
                 return True
 
             self._run = 0
+            self._note_echo_level(level)
             self._residuals.append(best_res)
             if len(self._residuals) > _FLOOR_WINDOW:
                 del self._residuals[:-_FLOOR_WINDOW]

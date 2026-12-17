@@ -6,6 +6,7 @@ import concurrent.futures
 import importlib.util
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -1239,6 +1240,11 @@ def browser_control(
                 "visit": "go_to", "goto": "go_to", "go": "go_to",
                 "launch": "go_to", "open_browser": "go_to", "browse": "go_to",
                 "google": "search", "find": "search"}
+    # The model sometimes sends two names glued together ("type_text,smart_type").
+    if "," in action or "|" in action:
+        action = re.split(r"[,|]", action)[0].strip()
+    _aliases.update({"type_text": "type", "write": "type", "enter_text": "type",
+                     "input": "type", "key": "press", "press_key": "press"})
     action  = _aliases.get(action, action)
     result  = _unknown_action(action)
 
@@ -1318,6 +1324,31 @@ def browser_control(
         # resuming the page the user is actually looking at.
         if nav_url and not result.startswith(f"status={outcome.FAILED} "):
             _registry.note_native_url(_normalize_url(nav_url))
+        _log(player, result)
+        return result
+
+    # ── Acting on the browser the USER is looking at ────────────────────────
+    # With no automation window of our own open, a click, a keystroke or text
+    # is meant for the user's own browser on screen (Brave, Chrome, Edge...).
+    # Opening a hidden automation browser for it typed into a window nobody
+    # could see, while the real one stayed empty (bench 2026-12-17: "type
+    # ChatGPT" after opening Brave). So it goes to the real screen instead.
+    if action in ("type", "smart_type", "click", "smart_click", "press", "scroll") \
+            and not _registry.has(browser):
+        from actions.computer_control import computer_control as _cc
+        desc = params.get("description") or params.get("text_target") or ""
+        if action in ("type", "smart_type"):
+            result = _cc({"action": "type", "text": params.get("text", ""),
+                          "description": desc, "clear_first": params.get("clear_first", False)})
+        elif action in ("click", "smart_click"):
+            what = desc or params.get("text") or params.get("selector") or ""
+            result = _cc({"action": "screen_click", "description": what}) if what else \
+                outcome.failed("browser_control", "say what to click in 'description'")
+        elif action == "press":
+            result = _cc({"action": "press", "key": params.get("key", "enter")})
+        else:
+            result = _cc({"action": "scroll", "direction": params.get("direction", "down"),
+                          "amount": 3})
         _log(player, result)
         return result
 
