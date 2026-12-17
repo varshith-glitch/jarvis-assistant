@@ -258,10 +258,11 @@ class WakeWordDetector:
                 peak = max(peak, score)
                 now = _time.monotonic()
                 if now - last >= 20:
-                    if peak >= 0.05 or loud < 50:
-                        self._logger(f"heard: best score {peak:.2f} (needs "
-                                     f"{self._threshold:.2f}), mic peak {loud}, "
-                                     f"frames {frames}")
+                    # Always - a silent log cannot tell "no sound arrives" from
+                    # "sound arrives but does not sound like the wake word".
+                    self._logger(f"heard: best score {peak:.2f} (needs "
+                                 f"{self._threshold:.2f}), mic peak {loud}, "
+                                 f"frames {frames}")
                     peak, loud, frames, last = 0.0, 0, 0, now
                 # A real "Hey Jarvis" stays high over consecutive frames; a noise
                 # spikes once. So a weaker score counts when it is sustained.
