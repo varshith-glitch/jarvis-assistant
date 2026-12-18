@@ -140,6 +140,8 @@ class JarvisUI:
         self._front.sig.connect(self._bring_to_front_now)
         self._hide_sig = _FrontSignal()
         self._hide_sig.sig.connect(self._hide_if_woken_now)
+        self._open_sig = _FrontSignal()
+        self._open_sig.sig.connect(self._open_from_tray)
         self._make_tray()
 
         if "--minimized" in sys.argv:
@@ -200,6 +202,11 @@ class JarvisUI:
         except Exception:
             pass
         self._app.quit()
+
+    def open_from_icon(self) -> None:
+        """Thread-safe: the user clicked the Jarvis icon while it was already
+        running - show the window and keep it open (like the tray's Open)."""
+        self._open_sig.sig.emit()
 
     def bring_to_front(self) -> None:
         """Thread-safe: show the window in front of everything (called when

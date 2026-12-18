@@ -77,6 +77,35 @@ if _sys.stdout is None or _sys.stderr is None:
     except Exception:
         pass
 
+# ── One Jarvis at a time ──────────────────────────────────────────────────────
+# Measured: the login task started one Jarvis, then each click on the desktop
+# icon started another (4 running), and every "Hey Jarvis" opened 4 windows.
+# A named mutex lets only the first one live; a later launch (an icon click)
+# just asks the running one to show its window, then exits.
+_SINGLE = "JarvisMarkLVIII_single_instance"
+_SHOW_EVENT = "JarvisMarkLVIII_show_window"
+_mutex_handle = None
+if _sys.platform == "win32":
+    try:
+        import ctypes as _ctm
+        _k32 = _ctm.windll.kernel32
+        _k32.CreateMutexW.restype = _ctm.c_void_p
+        _mutex_handle = _k32.CreateMutexW(None, False, "Local\\" + _SINGLE)
+        if _k32.GetLastError() == 183:                      # ERROR_ALREADY_EXISTS
+            _k32.OpenEventW.restype = _ctm.c_void_p
+            _ev = _k32.OpenEventW(0x0002, False, "Local\\" + _SHOW_EVENT)   # EVENT_MODIFY_STATE
+            if _ev:
+                _k32.SetEvent(_ctm.c_void_p(_ev))
+            print("[JARVIS] Already running - showing that one instead of starting another.")
+            try:
+                _sys.stdout.flush()
+            except Exception:
+                pass
+            import os as _os_x
+            _os_x._exit(0)
+    except Exception as _e:
+        print(f"[JARVIS] single-instance check skipped: {_e}")
+
 for _stream in ("stdout", "stderr"):
     try:
         _s = getattr(_sys, _stream, None)
@@ -2216,6 +2245,14 @@ class JarvisLive:
                                 print("[JARVIS] 🔗 Session resumption armed")
                             self._resume_handle = _sru.new_handle
 
+                    # How long the user waited: last word heard -> first sound
+                    # or first action. Logged so "it is slow" can be measured.
+                    _t_heard = getattr(self, "_lat_heard", 0.0)
+                    if _t_heard and (response.data or response.tool_call):
+                        print(f"[Latency] {time.monotonic() - _t_heard:.1f}s from your last word to "
+                              f"{'first sound' if response.data else 'first action'}")
+                        self._lat_heard = 0.0
+
                     if response.data:
                         if self._interrupted:
                             pass  # discard: interrupted
@@ -2254,6 +2291,7 @@ class JarvisLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                self._lat_heard = self._last_user_speech
 
                         if sc.turn_complete:
                             if self._turn_done_event:
@@ -3324,8 +3362,34 @@ def _exit_process(code: int = 0) -> None:
     _os._exit(code)
 
 
+def _watch_show_requests(ui) -> None:
+    """A second launch (an icon click) sets this event instead of starting a
+    second Jarvis; this thread shows the running one's window."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.CreateEventW.restype = ctypes.c_void_p
+        ev = k32.CreateEventW(None, False, False, "Local\\" + _SHOW_EVENT)   # auto-reset
+        if not ev:
+            return
+        def run():
+            while True:
+                if k32.WaitForSingleObject(ctypes.c_void_p(ev), 0xFFFFFFFF) == 0:
+                    print("[JARVIS] Icon clicked while running - showing the window")
+                    try:
+                        ui.open_from_icon()
+                    except Exception as e:
+                        print(f"[JARVIS] show request: {e}")
+        threading.Thread(target=run, daemon=True, name="show-requests").start()
+    except Exception as e:
+        print(f"[JARVIS] show-request watcher not started: {e}")
+
+
 def main():
     ui = JarvisUI("face.png")
+    _watch_show_requests(ui)
     holder: dict = {}
 
     def runner():
